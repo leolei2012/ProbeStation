@@ -1,4 +1,5 @@
 import { assertPortsAvailable } from './startup'
+import { initializeLocalDemoMemoryIfEmpty } from './demo-memory'
 import { Context } from 'cordis'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -41,17 +42,10 @@ await ctx.plugin(pollerPlugin, { pollIntervalMs: 1000 })
 // 否则 api.apply 同步捕获这些 ctx 服务时会是 undefined（会令其端点如导出/点表 404/报错）。
 await ctx.plugin(apiPlugin, { host: '0.0.0.0', port: 9090, staticDir, dataDir })
 
-// seed demo devices if config empty
+// Empty configurations stay empty: initialize local memory without inventing polling targets.
 const cfg = ctx.get('config', false)
-if (cfg.listObjects().length === 0) seedDemo(ctx, cfg)
-
-// local simulator: drive the slave with live values
 const slave = ctx.get('slave', false)
-slave.setRegister(1, 250) // 温度
-slave.setRegister(2, 800) // 转速
-slave.setRegister(4096, 220) // 电压（0x1000）
-slave.setRegister(4097, 5) // 电流
-slave.setRegister(4098, 1100) // 功率
+initializeLocalDemoMemoryIfEmpty(cfg, slave)
 // Values remain editable in the slave simulator; no timer overwrites manual edits.
 
 // start polling + listen
@@ -59,27 +53,3 @@ ctx.get('poller', false).startAll()
 const app = ctx.get('api', false)
 await app.listen({ host: '0.0.0.0', port: 9090 })
 console.log('ProbeStation running at http://localhost:9090')
-
-function seedDemo(ctx: any, cfg: any): void {
-  // 测试从站（真实 Modbus slave，192.168.90.176:8899，unit id=1，0x0000 起 10 寄存器）
-  const obj = cfg.createObject('测试从站', '192.168.90.176', 8899)
-  const g = cfg.createGroup(obj.id, 'Holding Registers', 3, 0, 10)
-  for (let i = 0; i < 10; i++) cfg.createRegister(g.id, obj.id, '寄存器' + i, 3, i)
-  // 第二段：0x1000 起 10 个数据（斜坡下降）
-  const g2 = cfg.createGroup(obj.id, '第二段 0x1000', 3, 4096, 10)
-  for (let i = 0; i < 10; i++) cfg.createRegister(g2.id, obj.id, '段2寄存器' + i, 3, 4096 + i)
-
-  // 本地模拟器（127.0.0.1:8502，由 slave 插件服务）
-  const sim = cfg.createObject('本地模拟器', '127.0.0.1', 8502)
-  const sg = cfg.createGroup(sim.id, '运行状态', 3, 0, 3)
-  for (const [alias, addr] of [['计数器', 0], ['温度', 1], ['转速', 2]] as Array<[string, number]>) {
-    cfg.createRegister(sg.id, sim.id, alias, 3, addr)
-  }
-  // 第二个非连续分组（0x1000）
-  const sg2 = cfg.createGroup(sim.id, '电气参数', 3, 4096, 3)
-  for (const [alias, addr] of [['电压', 0], ['电流', 1], ['功率', 2]] as Array<[string, number]>) {
-    cfg.createRegister(sg2.id, sim.id, alias, 3, 4096 + addr)
-  }
-
-  ctx.logger('cli').info('seeded demo devices (测试从站 + 本地模拟器)')
-}
