@@ -40,7 +40,7 @@ try {
   if (process.argv.includes('--update-catalog')) {
     expectedCatalog.names = listed.tools.map(tool => tool.name)
     expectedCatalog.sha256 = createHash('sha256').update(JSON.stringify(canonical(listed.tools))).digest('hex')
-    expectedCatalog.baseline = 'bound write recovery: pending discovery and explicit onsite review'
+    expectedCatalog.baseline = 'write ownership: manual review remains blocked without sender termination proof'
     writeFileSync(new URL('./fixtures/mcp-tool-catalog.json', import.meta.url), JSON.stringify(expectedCatalog, null, 2) + '\n')
   }
   assert.deepEqual(listed.tools.map(tool => tool.name), expectedCatalog.names)

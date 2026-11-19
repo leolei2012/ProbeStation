@@ -2,6 +2,7 @@
   "extends": "./tsconfig.web.json",
   "include": [
     "scripts/test-cli-demo-defaults.ts",
+    "scripts/test-register-write-ownership.ts",
     "packages/api/src",
     "packages/mcp/src",
     "packages/mcp/test/tool-registrar-contract.ts",

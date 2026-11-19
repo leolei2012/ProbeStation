@@ -102,14 +102,6 @@ try {
   assert.equal(frames.length, before)
   const changeAfter = await prepare(); acceptedHook = () => cfg.updateGroup(g.id, { name: '发送后变更' })
   assert.equal((await execute(changeAfter.id)).json().state, 'acknowledged', 'configuration edits after native submission do not undo that command'); acceptedHook = undefined
-  cfg.updateObject(d.id, { timeoutMs: 100 })
-  const lost = await prepare(); echo = false
-  const result = await execute(lost.id); assert.equal(result.json().state, 'unknown', result.body)
-  const afterLost = frames.length
-  assert.equal((await execute(lost.id)).json().state, 'unknown'); assert.equal(frames.length, afterLost)
-  assert.equal((await app.inject({ method: 'POST', url: `/api/registers/${r.id}/write/prepare`, headers, payload: { version: 1, value: 0, source: source() } })).statusCode, 409)
-  assert.equal((await app.inject({ method: 'POST', url: `/api/register-writes/${lost.id}/review-unknown`, headers, payload: { confirmedOnSite: true } })).json().state, 'reviewed-unknown')
-  echo = true
   for (const value of ['', true, {}, 1.5, -1, 65536]) {
     const res = await app.inject({ method: 'POST', url: `/api/registers/${r.id}/write/prepare`, headers, payload: { version: 1, value, source: source() } })
     assert.equal(res.statusCode, 400, res.body)
@@ -117,6 +109,16 @@ try {
   cfg.updateRegister(r.id, { dataType: 'uint32-LE' })
   const wide = await prepare('65538'); assert.equal(wide.plan.functionCode, 16); assert.deepEqual(wide.plan.words, [2, 1])
   assert.equal((await execute(wide.id)).json().state, 'acknowledged'); assert.equal(frames.at(-1)![7], 16)
+  cfg.updateObject(d.id, { timeoutMs: 100 })
+  const lost = await prepare('65538'); echo = false
+  const result = await execute(lost.id); assert.equal(result.json().state, 'unknown', result.body)
+  const afterLost = frames.length
+  assert.equal((await execute(lost.id)).json().state, 'unknown'); assert.equal(frames.length, afterLost)
+  assert.equal((await app.inject({ method: 'POST', url: `/api/registers/${r.id}/write/prepare`, headers, payload: { version: 1, value: '65538', source: source() } })).statusCode, 409)
+  const review = await app.inject({ method: 'POST', url: `/api/register-writes/${lost.id}/review-unknown`, headers, payload: { confirmedOnSite: true } })
+  assert.equal(review.statusCode, 409); assert.equal(review.json().code, 'REGISTER_WRITE_OWNER_UNVERIFIED')
+  assert.equal(cfg.getRegisterWrite(lost.id).state, 'unknown'); assert.equal(frames.length, afterLost)
+  echo = true
   cfg.updateObject(d.id, { transport: 'rtu', serialPath: 'COM77', baudRate: 9600 })
   const rtu = await prepare('65538')
   assert.equal((await execute(rtu.id)).json().state, 'acknowledged'); assert.equal(frames.at(-1)![0], 9); assert.equal(frames.at(-1)![1], 16)
@@ -129,6 +131,7 @@ try {
   console.log('BOUND REGISTER WRITE OK: real API/config/poller/private transport with fake wire; FC06 0x1000 0/1, FC16 LE, TCP/RTU, prepare-only, source/ABA/queue/connect/final-gate checks, replay, unknown quarantine, no firmware or physical I/O')
 } finally { await app.close(); await engine.stopAll(); await cfg.close() }
 
+if (!process.argv.includes('--memory-only')) {
 const base = resolve(tmpdir()), dir = mkdtempSync(join(base, 'probe-bound-write-')), path = join(dir, 'synthetic.db')
 let memory = new ConfigStore({ dbPath: path })
 try {
@@ -138,17 +141,19 @@ try {
   const other = new DatabaseSync(path)
   other.exec('UPDATE register_groups SET slave_id=2; UPDATE register_groups SET slave_id=1;')
   assert.equal(memory.claimRegisterWrite(ticket.id).operation.state, 'not-sent')
+  const beforeReopen = memory.prepareRegisterWrite(r.id, 0, getSource())
   const pending = memory.prepareRegisterWrite(r.id, 1, getSource()); memory.claimRegisterWrite(pending.id)
   memory.acceptRegisterWrite(pending.plan, () => {
     assert.throws(() => other.exec('UPDATE register_groups SET slave_id=2'), /locked/)
   })
   other.close(); await memory.close(); memory = new ConfigStore({ dbPath: path })
-  assert.equal(memory.getRegisterWrite(pending.id).state, 'unknown', 'process/lifecycle restart never retries a pending command')
+  assert.equal(memory.getRegisterWrite(pending.id).state, 'sending', 'a new lifetime cannot prove the original sender stopped')
   assert.equal(memory.listPendingRegisterWrites(d.id).operations[0].id, pending.id, 'a fresh client can discover prior-process blockers without knowing their IDs')
   assert.equal(memory.claimRegisterWrite(pending.id).claimed, false)
   assert.throws(() => memory.prepareRegisterWrite(r.id, 0, getSource()), /结果未知/)
-  memory.reviewUnknownRegisterWrite(pending.id)
-  const beforeReopen = memory.prepareRegisterWrite(r.id, 0, getSource()); memory.reopen(path)
+  assert.throws(() => memory.reviewUnknownRegisterWrite(pending.id), /保持阻止/)
+  assert.throws(() => memory.finishRegisterWrite(pending.id, 'not-sent', 'not the owner'), /发送所有权/)
   assert.equal(memory.claimRegisterWrite(beforeReopen.id).operation.state, 'not-sent')
   console.log('BOUND GENERATION OK: persisted SQLite triggers, external-writer ABA, synchronous send exclusion, reopen invalidation and restart unknown outcomes')
 } finally { await memory.close(); const inside = relative(base, dir); assert(inside.startsWith('probe-bound-write-') && !inside.includes('/') && !inside.includes('\\')); rmSync(dir, { recursive: true }) }
+}

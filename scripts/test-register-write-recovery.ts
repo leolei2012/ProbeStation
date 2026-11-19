@@ -131,21 +131,20 @@ try {
     recovery.one('input', p => p.type === 'checkbox').props.onChange({ target: { checked: true } }); recovery.render()
     recovery.one('button', p => p.children === '已核实，解除阻塞').props.onClick(); await flush()
     assert.equal(frames.length, before, 'review cannot send/replay a command')
-    assert.equal(cfg.getRegisterWrite(unknownArgs.request_id).state, 'reviewed-unknown')
-    assert.equal(cfg.getRegisterWrite(beforeReview.id).state, 'not-sent')
-    assert.equal(cfg.claimRegisterWrite(beforeReview.id).claimed, false, 'a delayed execute from an older dialog cannot send after unblocking')
+    assert.equal(cfg.getRegisterWrite(unknownArgs.request_id).state, 'unknown')
+    assert.equal(cfg.getRegisterWrite(beforeReview.id).state, 'prepared', 'refused review does not silently modify another plan')
+    assert.equal(cfg.claimRegisterWrite(beforeReview.id).claimed, false, 'the unresolved channel still refuses an older prepared command')
     assert.equal(recovery.one('input', p => p.type !== 'checkbox').props.value, '65538', 'recovery preserves the new point/value draft')
-    assert.equal(recovery.one('button', p => p.children === '写入').props.disabled, false)
+    assert.equal(recovery.one('button', p => p.children === '写入').props.disabled, true)
     recovery.one('button', p => p.children === '写入').props.onClick(); await flush()
-    assert.equal(frames.length, before + 1, 'the separate explicit Write sends exactly one fresh operation')
+    assert.equal(frames.length, before, 'even a directly invoked disabled handler cannot send through an unresolved blocker')
   } finally { recovery.dispose() }
   echo = false
-  const againArgs = { ...args, request_id: randomUUID() }
-  await client.callTool({ name: 'write_register', arguments: againArgs }); before = frames.length
-  assert.equal(body(await secondClient.callTool({ name: 'review_register_write_result', arguments: { ...reviewArgs, operation_id: againArgs.request_id } })).state, 'reviewed-unknown')
-  assert.equal(body(await client.callTool({ name: 'list_pending_register_writes', arguments: { device_id: d.id } })).operations.length, 0)
+  const rejectedReview = await secondClient.callTool({ name: 'review_register_write_result', arguments: reviewArgs })
+  assert.equal(rejectedReview.isError, true); assert.equal(body(rejectedReview).code, 'REGISTER_WRITE_OWNER_UNVERIFIED')
+  assert.equal(body(await client.callTool({ name: 'list_pending_register_writes', arguments: { device_id: d.id } })).operations.length, 1)
   assert.equal(frames.length, before, 'MCP review never sends or replays')
-  console.log('WRITE RECOVERY OK: FC06/FC16, sources, expiry, actual MCP dispatch/receipt replay, pending discovery across points/clients, explicit review without replay, active-send protection, preserved draft, old prepared cancellation and fresh explicit send; injected wire only')
+  console.log('WRITE RECOVERY OK: memory/mock routes, pending discovery, review refusal without sender termination proof, retained blockers/draft and disabled-handler refusal; no physical I/O')
 } finally {
   for (const { client, sdk } of peers) { await client.close(); await sdk.close() }
   await app.close(); await ctx.fiber.dispose()

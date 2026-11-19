@@ -20,6 +20,9 @@ export function installRegisterWriteSchema(db: DatabaseSync) {
 
 /** Persistent one-use operations. No network call/await is permitted in the final SQLite critical section. */
 export class RegisterWrites {
+  // Scope alone is not ownership: only this instance can complete a claim it committed.
+  private readonly claimed = new Set<string>()
+  private readonly acceptanceAttempted = new Set<string>()
   constructor(private database: () => DatabaseSync, private scope: () => string,
     private graph: (id: number) => { device: any; group: any; register: any; registers: any[] }, private failedRollback: (error: unknown) => void) {}
   private transaction<T>(action: (db: DatabaseSync) => T): T {
@@ -41,15 +44,17 @@ export class RegisterWrites {
     if (typeof id !== 'string' || !/^[a-f0-9-]{36}$/.test(id)) throw writeConflict('写入计划不存在。')
     const row = db.prepare('SELECT * FROM register_write_operations WHERE id=?').get(id)
     if (!row) throw writeConflict('写入计划不存在。')
-    return { version: 1, id, state: row.state as GuardedWriteState, plan: JSON.parse(String(row.plan)), message: String(row.message) }
+    const legacyReview = row.state === 'reviewed-unknown'
+    return { version: 1, id, state: (legacyReview ? 'unknown' : row.state) as GuardedWriteState, plan: JSON.parse(String(row.plan)),
+      message: legacyReview ? '旧版人工核实记录不能证明原发送者已停止；原结果仍未知，保持通道阻止。' : String(row.message) }
   }
   get(id: string) {
     const db = this.database(), result = this.row(db, id)
     if (result.state === 'prepared') return this.transaction(transaction => this.refreshPrepared(transaction, id))
-    // A previous process/workspace lifetime cannot establish whether its sending operation reached the device.
+    // A different scope can be another live connection/process, not a stopped sender.
+    // Keep its durable blocker untouched; this observation cannot establish termination.
     if (result.state === 'sending' && result.plan.scope !== this.scope()) {
-      db.prepare("UPDATE register_write_operations SET state='unknown', message='上次运行在确认结果前结束；请现场核实，不能自动重发。' WHERE id=? AND state='sending'").run(id)
-      return this.row(db, id)
+      return { ...result, message: '原发送者是否已停止尚未核实；保留发送中记录与通道阻止，不自动重发或解除。' }
     }
     return result
   }
@@ -57,7 +62,7 @@ export class RegisterWrites {
   pending(device: any, registerId?: number): PendingRegisterWrites {
     if (!device) throw Object.assign(new Error('设备或点位不存在。'), { statusCode: 404 })
     const channel = registerWriteChannel(device)
-    const rows = this.database().prepare("SELECT id FROM register_write_operations WHERE channel=? AND state IN ('sending','unknown') ORDER BY rowid").all(channel)
+    const rows = this.database().prepare("SELECT id FROM register_write_operations WHERE channel=? AND state IN ('sending','unknown','reviewed-unknown') ORDER BY rowid").all(channel)
     const operations = rows.map(row => this.get(String(row.id))).filter(row => row.state === 'sending' || row.state === 'unknown')
     return { version: 1, deviceId: device.id, ...(registerId === undefined ? {} : { registerId }), channel, operations }
   }
@@ -100,7 +105,7 @@ export class RegisterWrites {
         }
       }
       const channel = device.transport === 'tcp' ? `tcp:${device.ip.toLowerCase()}:${device.port}` : `rtu:${String(device.serialPath).toLowerCase().replace(/^\\\\\.\\/, '')}`
-      if (db.prepare("SELECT id FROM register_write_operations WHERE channel=? AND state IN ('sending','unknown')").get(channel)) throw Object.assign(writeConflict('此通道有执行中或结果未知的写入，请在当前窗口查看并处理上次操作。'), { code: 'REGISTER_WRITE_BLOCKED' })
+      if (db.prepare("SELECT id FROM register_write_operations WHERE channel=? AND state IN ('sending','unknown','reviewed-unknown')").get(channel)) throw Object.assign(writeConflict('此通道有执行中或结果未知的写入，请查看上次记录；无法证明原发送者已停止时保持阻止。'), { code: 'REGISTER_WRITE_BLOCKED' })
       const plan: GuardedWritePlan = { version: 1, id: requestId ?? randomUUID(), scope: this.scope(), revision: this.revision(db), channel, source,
         value: String(parsed), words, functionCode: method === 'multiple' || words.length > 1 ? 16 : 6, timeoutMs: Math.max(100, Math.min(60000, device.timeoutMs || 3000)), expiresAt: Date.now() + 120000 }
       db.prepare("INSERT INTO register_write_operations(id,channel,state,plan) VALUES(?,?,'prepared',?)").run(plan.id, channel, JSON.stringify(plan))
@@ -108,17 +113,27 @@ export class RegisterWrites {
     })
   }
   claim(id: string) {
-    return this.transaction(db => {
+    const result = this.transaction(db => {
       const operation = this.refreshPrepared(db, id)
       if (operation.state !== 'prepared') return { operation, claimed: false }
       this.assertPlan(db, operation.plan)
-      if (db.prepare("SELECT id FROM register_write_operations WHERE channel=? AND state IN ('sending','unknown')").get(operation.plan.channel)) {
+      if (db.prepare("SELECT id FROM register_write_operations WHERE channel=? AND state IN ('sending','unknown','reviewed-unknown')").get(operation.plan.channel)) {
         db.prepare("UPDATE register_write_operations SET state='not-sent',message='通道已有未完成的操作，本次未发送；请查看并处理上次操作。' WHERE id=? AND state='prepared'").run(id)
         return { operation: this.row(db, id), claimed: false }
       }
       db.prepare("UPDATE register_write_operations SET state='sending',message='正在发送，请勿重复操作。' WHERE id=?").run(id)
       return { operation: this.row(db, id), claimed: true }
     })
+    if (result.claimed) this.claimed.add(id)
+    return result
+  }
+  private assertOwnership(operation: GuardedWriteResult) {
+    if (operation.plan.scope !== this.scope() || !this.claimed.has(operation.id)) {
+      throw this.ownershipConflict('当前配置连接没有该操作的发送所有权；保持阻止，不能替原发送者记账或重新发送。')
+    }
+  }
+  private ownershipConflict(message: string) {
+    return Object.assign(new Error(message), { statusCode: 409, code: 'REGISTER_WRITE_OWNER_UNVERIFIED' })
   }
   private assertPlan(db: DatabaseSync, plan: GuardedWritePlan) {
     if (plan.scope !== this.scope()) throw writeConflict('程序或工作区已重启，旧写入尚未发送，已取消；可以重新写入。')
@@ -142,16 +157,25 @@ export class RegisterWrites {
     // This lock excludes other SQLite writers until bytes have been handed to the fixed native handle.
     // No SDK queue or reconnect callback can choose another target after this boundary.
     return this.transaction(db => {
-      this.assertPlan(db, plan)
       const operation = this.row(db, plan.id)
+      this.assertOwnership(operation)
+      this.assertPlan(db, plan)
       if (operation.state !== 'sending' || JSON.stringify(operation.plan) !== JSON.stringify(plan)) throw writeConflict('计划已执行或不匹配。')
+      if (this.acceptanceAttempted.has(plan.id)) throw this.ownershipConflict('该操作已尝试提交，不能再次进入发送；结果不明确时保持阻止。')
+      // Consume before the callback. A thrown callback or failed commit is not proof of no submission.
+      this.acceptanceAttempted.add(plan.id)
       accept()
     })
   }
   finish(id: string, state: 'acknowledged' | 'not-sent' | 'unknown', message: string) {
-    const db = this.database()
-    db.prepare("UPDATE register_write_operations SET state=?,message=? WHERE id=? AND state='sending'").run(state, message, id)
-    return this.get(id)
+    const result = this.transaction(db => {
+      const operation = this.row(db, id)
+      this.assertOwnership(operation)
+      db.prepare("UPDATE register_write_operations SET state=?,message=? WHERE id=? AND state='sending'").run(state, message, id)
+      return this.row(db, id)
+    })
+    this.claimed.delete(id); this.acceptanceAttempted.delete(id)
+    return result
   }
   cancelPrepared(id: string) {
     return this.transaction(db => {
@@ -162,14 +186,10 @@ export class RegisterWrites {
     })
   }
   reviewUnknown(id: string) {
-    this.get(id)
-    return this.transaction(db => {
-      const operation = this.row(db, id)
-      if (operation.state !== 'unknown') throw writeConflict('只能人工核实结果未知的操作。')
-      db.prepare("UPDATE register_write_operations SET state='reviewed-unknown',message='用户已现场核实；原操作结果仍未知，不重发原计划。' WHERE id=? AND state='unknown'").run(id)
-      // A delayed request from an older dialog cannot start an old prepared command after review.
-      db.prepare("UPDATE register_write_operations SET state='not-sent',message='通道已核实，旧的未提交计划已取消；请重新写入。' WHERE channel=? AND state='prepared'").run(operation.plan.channel)
-      return this.row(db, id)
-    })
+    const operation = this.get(id)
+    if (operation.state !== 'unknown') throw writeConflict('只能核实结果未知的操作；发送中记录保持阻止。')
+    // Neither a local idle flag nor an on-site value proves every original sender is quiescent.
+    // No supported cross-process termination proof exists, so there is no safe unlock here.
+    throw this.ownershipConflict('无法证明原发送者已停止且不会继续发送；即使已现场核实也保持通道阻止。当前版本不支持安全解除，请勿重试写入、删除记录或更换配置库绕过。')
   }
 }

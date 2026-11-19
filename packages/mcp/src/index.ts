@@ -357,7 +357,7 @@ export function apply(ctx: Context, config: Config): void {
       catch (error: any) { return { isError: true, content: [{ type: 'text', text: JSON.stringify({ error: error.message, status: error.statusCode }) }] } }
     })
     tools.registerTool('review_register_write_result', {
-      title: 'Review unknown register write', description: '只在用户明确确认已核实该旧指令对应的设备状态后调用。将unknown记为reviewed-unknown解除阻塞，不发送/重发旧指令，不写入新值。禁止把当前读数、超时或重启自动当成人工核实；sending或仍在执行的操作拒绝解除。先list_pending_register_writes核对原设备、从站、地址和值。',
+      title: 'Review unknown register write', description: '保留旧调用格式，但当前版本不能证明原发送者已停止且不会继续发送，因此人工核实也拒绝解除通道阻止，不发送或重发任何指令。先list_pending_register_writes只读核对原记录；当前读数、超时、重启或本进程空闲都不是停止证明。不得删除记录、更换配置库或自动重试来绕过。',
       inputSchema: { device_id: zz.number().int().positive(), operation_id: zz.string().uuid(), confirmed_on_site: zz.literal(true) },
     }, async args => {
       try {
@@ -365,7 +365,7 @@ export function apply(ctx: Context, config: Config): void {
         if (!pending.operations.some((row: { id: string }) => row.id === id)) throw Object.assign(new Error('原操作不在该设备当前通道的未完成列表中，请重新查询。'), { statusCode: 409 })
         if (poller.isBoundRegisterWriteRunning?.(id)) throw Object.assign(new Error('原写入仍在执行，不能解除。'), { statusCode: 409 })
         return { content: [{ type: 'text', text: JSON.stringify(cfg.reviewUnknownRegisterWrite(id)) }] }
-      } catch (error: any) { return { isError: true, content: [{ type: 'text', text: JSON.stringify({ error: error.message, status: error.statusCode }) }] } }
+      } catch (error: any) { return { isError: true, content: [{ type: 'text', text: JSON.stringify({ error: error.message, status: error.statusCode, code: error.code }) }] } }
     })
 
     tools.registerTool('export_history', {
