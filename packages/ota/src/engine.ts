@@ -1,15 +1,27 @@
 import { mkdirSync, writeFileSync, readFileSync, unlinkSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { closeResourceDependents, throwCleanupErrors } from '../../core/src/resource-close.ts'
+import type { BoundOtaPlan, BoundOtaState } from '../../core/src/guarded-register-write.ts'
+import { createNativeDeviceWire, type BoundWire } from '../../modbus/src/bound-write.ts'
 import {
   crc32, buildStartPdu, buildDataPdu, buildEndPdu, buildStatusPdu,
   wrapRtu, wrapTcp, unwrapRtu, unwrapTcp, parseResponsePdu, expectLen,
   CMD_START, CMD_DATA, CMD_END, CMD_STATUS, ST_OK, ST_BAD_BLOCK,
 } from './frame.ts'
 
-export type UpgradeState = 'idle' | 'starting' | 'transferring' | 'verifying' | 'done' | 'failed' | 'aborted'
+export type UpgradeState = 'idle' | 'starting' | 'transferring' | 'verifying' | 'done' | 'failed' | 'aborted' | 'unknown'
+export interface UpgradeRequest {
+  request_id: string
+  device_id: number
+  firmware_id: number
+  expected_device: unknown
+  size: number
+  crc32: number
+  chunk_size?: number
+}
 
 export interface UpgradeTask {
+  task_id: string
   deviceId: number
   state: UpgradeState
   currentBlock: number
@@ -35,6 +47,7 @@ export const DEFAULT_END_TIMEOUT = 2000
 export class OtaEngine {
   private tasks = new Map<number, UpgradeTask>()
   private busy = new Map<number, Promise<void>>()
+  private aborting = new Set<number>()
   private readonly dataDir: string
   private closing = false
   private closeTask: Promise<void> | undefined
@@ -50,7 +63,7 @@ export class OtaEngine {
     throwCleanupErrors(errors, 'OTA work failed during shutdown')
   }
 
-  constructor(private ctx: any, dataDir?: string) {
+  constructor(private ctx: any, dataDir?: string, private openWire = createNativeDeviceWire) {
     this.dataDir = resolve(dataDir ?? 'data')
   }
 
@@ -98,95 +111,134 @@ export class OtaEngine {
   }
 
   /** 发起升级（异步，立即返回）。 */
-  startUpgrade(deviceId: number, firmwareId: number, chunkSize?: number): { task_id: string; device_id: number } {
+  startUpgrade(request: UpgradeRequest): { task_id: string; device_id: number } {
     if (this.closing) throw new Error('OTA is closing or closed')
-    const obj = this.ctx.config.getObject(deviceId)
-    if (!obj) throw new Error('device not found')
-    if (this.busy.has(deviceId)) throw new Error('device is already upgrading')
-    const chunk = chunkSize ?? DEFAULT_CHUNK_SIZE
-    const task: UpgradeTask = { deviceId, state: 'starting', currentBlock: 0, totalBlocks: 0, percent: 0 }
+    const { request_id, device_id: deviceId, firmware_id: firmwareId, size, crc32: checksum } = request
+    const chunk = request.chunk_size ?? DEFAULT_CHUNK_SIZE
+    if (typeof request_id !== 'string' || !Number.isSafeInteger(deviceId) || deviceId < 1 || !Number.isSafeInteger(firmwareId) || firmwareId < 1 ||
+        !Number.isSafeInteger(size) || size < 1 || !Number.isInteger(checksum) || checksum < 0 || checksum > 0xffffffff ||
+        !Number.isInteger(chunk) || chunk < 1 || chunk > DEFAULT_CHUNK_SIZE || Math.ceil(size / chunk) > 65535) {
+      throw Object.assign(new Error('固件升级参数无效。'), { statusCode: 400 })
+    }
+    if (!this.ctx.config.claimBoundOta || !this.ctx.poller.useBoundOtaChannel) throw Object.assign(new Error('后台未提供固定通道升级能力。'), { statusCode: 503 })
+    if (this.busy.has(deviceId) && !this.ctx.config.getBoundOta(request_id)) throw Object.assign(new Error('该设备正在升级。'), { statusCode: 409 })
+    const { content, rec } = this.readFirmware(firmwareId)
+    if (content.length !== size || rec.size !== size || (rec.crc32 >>> 0) !== checksum || crc32(content) !== checksum) {
+      throw Object.assign(new Error('固件大小或 CRC32 已变化，请重新选择。'), { statusCode: 409 })
+    }
+    const { claimed, receipt } = this.ctx.config.claimBoundOta(request_id, deviceId, request.expected_device, firmwareId, size, checksum, chunk)
+    const result = { task_id: receipt.plan.id, device_id: deviceId }
+    if (!claimed) return result
+    const task: UpgradeTask = { task_id: result.task_id, deviceId, state: 'starting', currentBlock: 0, totalBlocks: 0, percent: 0 }
     this.tasks.set(deviceId, task)
-    const run = this.runUpgrade(obj, firmwareId, chunk, task).finally(() => this.busy.delete(deviceId))
+    const run = this.runUpgrade(receipt.plan, content, task).finally(() => {
+      this.busy.delete(deviceId)
+      this.aborting.delete(deviceId)
+    })
     this.busy.set(deviceId, run)
-    return { task_id: 'ota_' + deviceId, device_id: deviceId }
+    return result
   }
 
-  getStatus(deviceId: number): UpgradeTask | { state: 'idle' } {
-    return this.tasks.get(deviceId) ?? { state: 'idle' }
+  getStatus(deviceId: number, taskId?: string): UpgradeTask | { state: 'idle' } {
+    const current = this.tasks.get(deviceId)
+    const receipt = taskId ? this.ctx.config.getBoundOta?.(taskId) : this.ctx.config.getBoundOtaStatus?.(deviceId)
+    if (taskId && receipt?.plan.device.id !== deviceId) return { state: 'idle' }
+    if (current && (!receipt || current.task_id === receipt.plan.id)) return current
+    if (!receipt) return { state: 'idle' }
+    const foreign = receipt.plan.device.id !== deviceId
+    const state = receipt.state === 'sending' ? 'unknown' : receipt.state === 'not-sent' ? 'failed' : receipt.state
+    return { task_id: receipt.plan.id, deviceId, state, currentBlock: 0, totalBlocks: 0, percent: state === 'done' ? 100 : 0,
+      error: foreign ? '同一通道存在升级任务，请查看设备 ' + receipt.plan.device.name + ' 的升级状态。'
+        : receipt.message || (state === 'unknown' ? '存在未确认结果的升级，请核实设备及原升级记录。' : undefined) }
   }
 
   abort(deviceId: number): { ok: boolean } {
     const task = this.tasks.get(deviceId)
-    if (task && (task.state === 'starting' || task.state === 'transferring' || task.state === 'verifying')) task.state = 'aborted'
+    if (task && (task.state === 'starting' || task.state === 'transferring')) this.aborting.add(deviceId)
     return { ok: true }
   }
 
   /** 实际升级：START → DATA（支持断点续传）→ END。 */
-  private async runUpgrade(obj: any, firmwareId: number, chunkSize: number, task: UpgradeTask): Promise<void> {
-    const deviceId = obj.id
-    this.ctx.poller.pauseObject(deviceId)
+  private async runUpgrade(plan: BoundOtaPlan, content: Buffer, task: UpgradeTask): Promise<void> {
+    let accepted = false
+    let state: Exclude<BoundOtaState, 'sending'> = 'not-sent'
+    let message = ''
     try {
-      const { content, rec } = this.readFirmware(firmwareId)
-      const transport: 'tcp' | 'rtu' = obj.transport === 'rtu' ? 'rtu' : 'tcp'
-      const slaveId: number = obj.slaveId ?? 1
-      const socket = await this.ctx.poller.getRawSocket(deviceId)
-      const totalBlocks = Math.ceil(content.length / chunkSize)
-      task.totalBlocks = totalBlocks
-      let txId = 1
-
-      const exchange = async (pdu: Buffer, cmd: number, timeoutMs = DEFAULT_EXCHANGE_TIMEOUT): Promise<{ status: number; nextBlock?: number }> => {
-        if (task.state === 'aborted') throw new Error('aborted')
-        const frame = transport === 'rtu' ? wrapRtu(pdu, slaveId) : wrapTcp(pdu, slaveId, txId++)
-        const respFrame = await rawExchange(socket, frame, expectLen(transport, cmd), timeoutMs)
-        const respPdu = transport === 'rtu' ? unwrapRtu(respFrame) : unwrapTcp(respFrame)
-        return parseResponsePdu(respPdu)
-      }
-
-      task.state = 'starting'
-      const startR = await exchange(buildStartPdu(content.length, rec.crc32), CMD_START)
-      if (startR.status !== ST_OK) throw new Error('START failed status=' + startR.status)
-
-      task.state = 'transferring'
-      let block = 0
-      while (block < totalBlocks) {
-        if (task.state === 'aborted') throw new Error('aborted')
-        const off = block * chunkSize
-        const data = content.subarray(off, Math.min(off + chunkSize, content.length))
-        const r = await exchange(buildDataPdu(block, data), CMD_DATA)
-        if (r.status === ST_OK) {
-          block++
-          task.currentBlock = block
-          task.percent = Math.floor((block / totalBlocks) * 100)
-        } else if (r.status === ST_BAD_BLOCK) {
-          const s = await exchange(buildStatusPdu(), CMD_STATUS)
-          block = s.nextBlock ?? block
-        } else {
-          throw new Error('DATA block ' + block + ' failed status=' + r.status)
-        }
-      }
-
-      // END 触发设备端整镜像 CRC 校验 + flash 页写，会比 DATA 单块慢（实测老固件逐位 CRC
-      // 阶段 ≈100ms，查表版 ≈15ms，叠加页写累积），须给足余量但不至于等太久。
-      task.state = 'verifying'
-      const endResp = await exchange(buildEndPdu(totalBlocks), CMD_END, DEFAULT_END_TIMEOUT)
-      if (endResp.status !== ST_OK) throw new Error('END failed status=' + endResp.status)
-
-      task.state = 'done'
-      task.percent = 100
-    } catch (e: any) {
-      if (task.state === 'aborted') task.state = 'aborted'
-      else { task.state = 'failed'; task.error = e?.message ?? String(e) }
-    } finally {
-      if (!this.closing) {
-        this.ctx.poller.resumeObject(deviceId)
-        try { await this.ctx.poller.reconnectDevice(deviceId) } catch { /* ignore */ }
-      }
+      await this.ctx.poller.useBoundOtaChannel(plan, async (valid: () => boolean) => {
+        const transport = plan.device.transport === 'rtu' ? 'rtu' : 'tcp'
+        const slaveId = plan.device.slaveId
+        const wire = this.openWire(plan.device, Math.max(100, Math.min(60000, plan.device.timeoutMs || 3000)))
+        const send = (frame: Buffer) => this.ctx.config.sendBoundOta(plan, () => {
+          if (!valid() || !wire.ready() || this.aborting.has(plan.device.id)) throw new Error('升级已中止或通道已失效。')
+          accepted = true
+          wire.write(frame)
+        })
+        try {
+          await wire.open()
+          await this.transfer(content, plan.chunkSize, plan.crc32, task, async (pdu, cmd, txId, timeoutMs) => {
+            const frame = transport === 'rtu' ? wrapRtu(pdu, slaveId) : wrapTcp(pdu, slaveId, txId)
+            const reply = await rawExchange(wire, () => send(frame), expectLen(transport, cmd), timeoutMs)
+            if (transport === 'rtu' ? reply[0] !== slaveId : reply[6] !== slaveId || reply.readUInt16BE(0) !== txId || reply.readUInt16BE(2) !== 0 || reply.readUInt16BE(4) !== reply.length - 6) throw new Error('固件升级回执的从站或事务不匹配。')
+            const response = parseResponsePdu(transport === 'rtu' ? unwrapRtu(reply) : unwrapTcp(reply))
+            if (response.cmd !== cmd) throw new Error('固件升级回执的命令不匹配。')
+            return response
+          })
+        } finally { await wire.close() }
+      })
+      state = 'done'
+    } catch (error) {
+      state = accepted ? 'unknown' : 'not-sent'
+      message = (error instanceof Error ? error.message : String(error)) + (accepted ? ' 已发送部分升级指令，结果待核实。' : ' 尚未发送升级指令。')
     }
+    try {
+      this.ctx.config.finishBoundOta(plan, state, message)
+    } catch (error) {
+      state = 'unknown'
+      message = '升级结果无法保存，请核实设备。' + String(error)
+    }
+    task.state = state === 'not-sent' ? (this.aborting.has(plan.device.id) ? 'aborted' : 'failed') : state
+    if (state === 'done') task.percent = 100
+    else task.error = message
+  }
+  private async transfer(content: Buffer, chunkSize: number, checksum: number, task: UpgradeTask,
+    exchangePdu: (pdu: Buffer, cmd: number, txId: number, timeoutMs: number) => Promise<ReturnType<typeof parseResponsePdu>>) {
+    const totalBlocks = Math.ceil(content.length / chunkSize)
+    task.totalBlocks = totalBlocks
+    let txId = 1
+    const exchange = (pdu: Buffer, cmd: number, timeoutMs = DEFAULT_EXCHANGE_TIMEOUT) => exchangePdu(pdu, cmd, txId++ & 0xffff, timeoutMs)
+    const start = await exchange(buildStartPdu(content.length, checksum), CMD_START)
+    if (start.status !== ST_OK) throw new Error('START failed status=' + start.status)
+
+    task.state = 'transferring'
+    let block = 0
+    let retriedBlock = -1
+    while (block < totalBlocks) {
+      const off = block * chunkSize
+      const data = content.subarray(off, off + chunkSize)
+      const response = await exchange(buildDataPdu(block, data), CMD_DATA)
+      if (response.status === ST_OK) {
+        block++
+      } else if (response.status === ST_BAD_BLOCK) {
+        const status = await exchange(buildStatusPdu(), CMD_STATUS)
+        if (status.status !== ST_OK || status.nextBlock === undefined || status.nextBlock < block || status.nextBlock > block + 1) throw new Error('设备返回的固件续传位置无效。')
+        if (status.nextBlock === block && retriedBlock === block) throw new Error('设备重复拒绝同一个固件数据块。')
+        retriedBlock = block
+        block = status.nextBlock
+      } else {
+        throw new Error('DATA block ' + block + ' failed status=' + response.status)
+      }
+      task.currentBlock = block
+      task.percent = Math.floor((block / totalBlocks) * 100)
+    }
+
+    task.state = 'verifying'
+    const end = await exchange(buildEndPdu(totalBlocks), CMD_END, DEFAULT_END_TIMEOUT)
+    if (end.status !== ST_OK) throw new Error('END failed status=' + end.status)
   }
 }
 
 /** 原始字节收发：发 frame，读恰好 expectLen 字节（带超时）。 */
-function rawExchange(socket: any, frame: Buffer, expectLen: number, timeoutMs = 8000): Promise<Buffer> {
+function rawExchange(wire: BoundWire, send: () => void, expectLen: number, timeoutMs: number): Promise<Buffer> {
   return new Promise((resolve, reject) => {
     let buf = Buffer.alloc(0)
     let done = false
@@ -194,18 +246,23 @@ function rawExchange(socket: any, frame: Buffer, expectLen: number, timeoutMs = 
       if (done) return
       done = true
       clearTimeout(timer)
-      socket.off('data', onData)
+      wire.events.off('data', onData)
+      wire.events.off('error', onError)
+      wire.events.off('close', onClose)
       fn()
     }
     const timer = setTimeout(() => finish(() => reject(new Error('OTA response timeout'))), timeoutMs)
     const onData = (chunk: Buffer) => {
       if (done) return
       buf = Buffer.concat([buf, chunk])
-      if (buf.length >= expectLen) finish(() => resolve(buf.subarray(0, expectLen)))
+      if (buf.length > expectLen) finish(() => reject(new Error('固件升级回执长度不匹配。')))
+      if (buf.length === expectLen) finish(() => resolve(buf))
     }
-    socket.on('data', onData)
-    try {
-      socket.write(frame, (err: any) => { if (err) finish(() => reject(err)) })
-    } catch (e) { finish(() => reject(e)) }
+    const onError = (error: Error) => finish(() => reject(error))
+    const onClose = () => onError(new Error('升级通道已关闭。'))
+    wire.events.on('data', onData)
+    wire.events.once('error', onError)
+    wire.events.once('close', onClose)
+    try { send() } catch (error) { finish(() => reject(error)) }
   })
 }

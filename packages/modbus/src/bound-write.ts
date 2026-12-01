@@ -32,8 +32,11 @@ export function boundWriteFrame(plan: GuardedWritePlan, transaction: number): Bu
 }
 
 /** Fresh per-operation native handle. Never uses SDK queues, cached clients, raw OTA sockets or reconnect. */
-export function createNativeBoundWire(plan: GuardedWritePlan, constructors = { tcp: () => new net.Socket(), serial: (options: any) => new SerialPort(options) }): BoundWire {
-  const d = plan.source.device, tcp = d.transport === 'tcp'
+export function createNativeBoundWire(plan: GuardedWritePlan, constructors?: Parameters<typeof createNativeDeviceWire>[2]): BoundWire {
+  return createNativeDeviceWire(plan.source.device, plan.timeoutMs, constructors)
+}
+export function createNativeDeviceWire(d: GuardedWritePlan['source']['device'], timeoutMs: number, constructors = { tcp: () => new net.Socket(), serial: (options: any) => new SerialPort(options) }): BoundWire {
+  const tcp = d.transport === 'tcp'
   const port = tcp ? constructors.tcp() : constructors.serial({ path: d.serialPath!, baudRate: d.baudRate, parity: d.parity as 'none' | 'even' | 'odd',
     stopBits: d.stopBits as 1 | 2, dataBits: 8, rtscts: d.flowControl === 'rtscts', xon: d.flowControl === 'xonxoff', xoff: d.flowControl === 'xonxoff', autoOpen: false, lock: true })
   // Error listener remains through close/late OS callbacks. Operation listener handles the actual result.
@@ -59,7 +62,7 @@ export function createNativeBoundWire(plan: GuardedWritePlan, constructors = { t
         if (error) { void close().catch(() => {}); reject(error) } else if (closed) reject(new Error('连接已关闭。')); else resolve()
       }
       const fail = (error: Error) => finish(error), onClose = () => finish(new Error('连接在打开前关闭。'))
-      const timer = setTimeout(() => finish(new Error('连接超时，尚未发送。')), plan.timeoutMs)
+      const timer = setTimeout(() => finish(new Error('连接超时，尚未发送。')), timeoutMs)
       port.once('error', fail); port.once('close', onClose)
       if (tcp) (port as net.Socket).connect({ host: d.ip, port: d.port }, () => finish())
       else (port as SerialPort).open(error => { if (error || closed) finish(error ?? new Error('串口已失效。')); else (port as SerialPort).flush(flushError => finish(flushError)) })

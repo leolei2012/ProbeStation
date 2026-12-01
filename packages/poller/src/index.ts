@@ -6,7 +6,7 @@ import { randomUUID } from 'node:crypto'
 import { captureAcquisitionOrigin } from '../../core/src/acquisition-origin.ts'
 import { diagnosticsCleanupTarget } from '../../core/src/diagnostics-cleanup.ts'
 import { DiagnosticsCleanup } from './diagnostics-cleanup.ts'
-import type { GuardedWritePlan } from '../../core/src/guarded-register-write.ts'
+import type { BoundOtaPlan, GuardedWritePlan } from '../../core/src/guarded-register-write.ts'
 import type { BoundWriteOutcome } from '../../modbus/src/bound-write.ts'
 
 export const name = 'poller'
@@ -36,50 +36,58 @@ export const Config: z<Config> = z.object({
  * - 写操作走独立通道：写期间暂停该通道（设备/串口）的读取，避免半双工总线冲突。
  */
 class PollingEngine {
-  private boundWrites = new Map<string, Promise<BoundWriteOutcome>>()
+  private boundWrites = new Map<string, Promise<unknown>>()
   private boundEpoch = new Map<string, symbol>()
   private boundOperationIds = new Set<string>()
   isBoundRegisterWriteRunning(id: string) { return this.boundOperationIds.has(id) }
   private boundChannel(obj: any): string { return obj.transport === 'rtu' ? 'rtu:' + String(obj.serialPath).toLowerCase().replace(/^\\\\\.\\/, '') : `tcp:${String(obj.ip).toLowerCase()}:${obj.port}` }
   canWriteBoundRegisters() { return !this.closing && typeof this.ctx.modbus.executeBoundWrite === 'function' }
   writeBoundRegisters(plan: GuardedWritePlan, accept: (send: () => void) => void): Promise<BoundWriteOutcome> {
-    const channel = plan.channel
-    if (!this.canWriteBoundRegisters() || this.boundWrites.has(channel)) return Promise.resolve({ state: 'not-sent', message: '写入通道不可用或正在执行其他写入；未发送。' })
+    if (!this.canWriteBoundRegisters()) return Promise.resolve({ state: 'not-sent', message: '写入通道不可用，未发送。' })
+    let accepted = false
+    return this.useBoundChannel<BoundWriteOutcome>(plan.id, plan.channel, plan.source.device, plan.timeoutMs, valid =>
+      this.ctx.modbus.executeBoundWrite(plan, (send: () => void) => accept(() => { accepted = true; send() }), valid)
+    ).catch(error => ({ state: accepted ? 'unknown' : 'not-sent', message: (accepted ? '通道异常，无法确认写入结果：' : '发送前通道处理失败，本次未发送：') + String(error) }))
+  }
+  useBoundOtaChannel(plan: BoundOtaPlan, exchange: (valid: () => boolean) => Promise<void>) {
+    return this.useBoundChannel(plan.id, plan.channel, plan.device, Math.max(100, Math.min(60000, plan.device.timeoutMs || 3000)), exchange)
+  }
+  private useBoundChannel<T>(id: string, channel: string, device: GuardedWritePlan['source']['device'], timeoutMs: number, action: (valid: () => boolean) => Promise<T>): Promise<T> {
+    if (this.closing || this.boundWrites.has(channel)) return Promise.reject(new Error('通道不可用或正在执行其他操作。'))
     const lifecycle = this.lifecycle, epoch = Symbol(); this.boundEpoch.set(channel, epoch)
     const valid = () => !this.closing && lifecycle === this.lifecycle && this.boundEpoch.get(channel) === epoch
     const objects = this.ctx.config.listObjects().filter((o: any) => this.boundChannel(o) === channel)
     const keys = [...new Set<string>(objects.map((o: any) => this.driverKey(o)))]
-    if (keys.some(key => this.writeLocks.has(key))) return Promise.resolve({ state: 'not-sent', message: '通道已有写入，未发送。' })
+    if (keys.some(key => this.writeLocks.has(key))) return Promise.reject(new Error('通道已有写入。'))
     for (const key of keys) this.writeLocks.add(key)
-    let accepted = false
-    const run = async (): Promise<BoundWriteOutcome> => {
+    const run = async (): Promise<T> => {
       try {
-        const deadline = Date.now() + plan.timeoutMs
+        const deadline = Date.now() + timeoutMs
         while (keys.some(key => (this.inflight.get(key) ?? 0) > 0)) {
-          if (!valid() || Date.now() > deadline) return { state: 'not-sent', message: '等待在途读取结束超时或来源失效，未发送。' }
+          if (!valid() || Date.now() > deadline) throw new Error('等待在途读取结束超时或来源失效。')
           await new Promise(resolve => setTimeout(resolve, 2))
         }
-        if (!valid()) return { state: 'not-sent', message: '通道生命周期已变化，未发送。' }
+        if (!valid()) throw new Error('通道生命周期已变化。')
         const execute = async () => {
-          if (!valid()) return { state: 'not-sent' as const, message: '等待串口期间来源已失效，未发送。' }
+          if (!valid()) throw new Error('等待串口期间来源已失效。')
           // Release polling connections first, including single-client TCP devices and endpoint aliases.
           for (const key of keys) {
             const driver = this.drivers.get(key)
             this.drivers.delete(key); this.driverSlots.delete(key)
             if (driver) await driver.disconnect()
           }
-          if (plan.source.device.transport === 'rtu') {
+          if (device.transport === 'rtu') {
             // At least 3.5 characters of silence; timeout of a previous read is already awaited above.
-            await new Promise(resolve => setTimeout(resolve, Math.max(4, Math.ceil(38500 / plan.source.device.baudRate))))
+            await new Promise(resolve => setTimeout(resolve, Math.max(4, Math.ceil(38500 / device.baudRate))))
           }
-          return await this.ctx.modbus.executeBoundWrite(plan, (send: () => void) => accept(() => { accepted = true; send() }), valid)
+          if (!valid()) throw new Error('通道在发送前已失效。')
+          return await action(valid)
         }
-        return plan.source.device.transport === 'rtu' ? await this.enqueueRtu(plan.source.device.serialPath!, execute) : await execute()
-      } catch (error) { return { state: accepted ? 'unknown' : 'not-sent', message: (accepted ? '通道异常，无法确认写入结果：' : '发送前通道处理失败，本次未发送：') + String(error) } }
-      finally { for (const key of keys) this.writeLocks.delete(key); this.boundWrites.delete(channel); this.boundOperationIds.delete(plan.id); if (this.running) this.schedule() }
+        return device.transport === 'rtu' ? await this.enqueueRtu(device.serialPath!, execute) : await execute()
+      } finally { for (const key of keys) this.writeLocks.delete(key); this.boundWrites.delete(channel); this.boundOperationIds.delete(id); if (this.running) this.schedule() }
     }
     // Begin after publishing ownership; even a synchronous failure cannot delete a newer operation.
-    const task = Promise.resolve().then(run); this.boundWrites.set(channel, task); this.boundOperationIds.add(plan.id)
+    const task = Promise.resolve().then(run); this.boundWrites.set(channel, task); this.boundOperationIds.add(id)
     return task
   }
   private readonly diagnosticsCleanup = new DiagnosticsCleanup(id => {
@@ -227,7 +235,7 @@ class PollingEngine {
     let next = Infinity
     for (const d of this.devices) {
       if (d.isActive !== 1 || this.paused.has(d.id)) continue
-      if (this.writeLocks.has(this.driverKey(d))) continue
+      if (this.writeLocks.has(this.driverKey(d)) || this.boundWrites.has(this.boundChannel(d))) continue
       const gs = this.groupsByDevice.get(d.id)
       if (!gs || gs.length === 0) continue
       const at = this.nextAt.get(d.id) ?? now
@@ -245,7 +253,7 @@ class PollingEngine {
     let dueAt = Infinity
     for (const d of this.devices) {
       if (d.isActive !== 1 || this.paused.has(d.id)) continue
-      if (this.writeLocks.has(this.driverKey(d))) continue
+      if (this.writeLocks.has(this.driverKey(d)) || this.boundWrites.has(this.boundChannel(d))) continue
       const key = this.driverKey(d)
       const cd = this.connectCooldown.get(key)
       if (cd != null && now - cd < this.config.connectRetryMs) continue

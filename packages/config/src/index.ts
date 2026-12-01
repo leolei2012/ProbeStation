@@ -26,7 +26,7 @@ import { parseLogCleanupPreview, parseLogCleanupRequest, type LogCleanupPreview,
 import { activationMatches, activationTarget, captureActivation, parseActivationRequest, type ActivationKind, type ActivationSnapshot } from '../../core/src/activation-settings.ts'
 import { closeResourceDependents, registerResourceCleanup, throwCleanupErrors } from '../../core/src/resource-close.ts'
 import { installRegisterWriteSchema, RegisterWrites } from './register-writes.ts'
-import type { GuardedWritePlan } from '../../core/src/guarded-register-write.ts'
+import { registerWriteChannel, type BoundOtaPlan, type GuardedWritePlan } from '../../core/src/guarded-register-write.ts'
 
 export const name = 'config'
 
@@ -75,6 +75,18 @@ export class ConfigStore {
   }, error => this.quarantine(error))
   prepareRegisterWrite(id: number, value: unknown, expected: unknown, method?: unknown, requestId?: string) { return this.registerWrites.prepare(id, value, expected, method, requestId) }
   hasRegisterWrite(id: string) { return this.registerWrites.has(id) }
+  claimBoundOta(id: string, deviceId: number, expected: unknown, firmwareId: number, size: number, crc32: number, chunkSize: number) {
+    return this.registerWrites.claimOta(id, () => this.getObject(deviceId), expected, firmwareId, size, crc32, chunkSize)
+  }
+  getBoundOta(id: string) { return this.registerWrites.getOta(id) }
+  getBoundOtaStatus(deviceId: number) {
+    const device = this.getObject(deviceId)
+    return this.registerWrites.otaStatus(deviceId, device ? registerWriteChannel(device) : undefined)
+  }
+  sendBoundOta(plan: BoundOtaPlan, send: () => void) {
+    this.registerWrites.sendOta(plan, () => this.getObject(plan.device.id), send)
+  }
+  finishBoundOta(...args: Parameters<RegisterWrites['finishOta']>) { this.registerWrites.finishOta(...args) }
   listPendingRegisterWrites(deviceId: number) { return this.registerWrites.pending(this.getObject(deviceId)) }
   pendingRegisterWritesForPoint(registerId: number) {
     const register = this.getRegister(registerId)

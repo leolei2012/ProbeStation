@@ -674,19 +674,31 @@ export function apply(ctx: Context, config: Config): void {
     }, async () => ({ content: [{ type: 'text', text: JSON.stringify(ota.listFirmwares()) }] }))
 
     tools.registerTool('ota_upgrade', {
-      title: 'OTA upgrade', description: '发起固件升级（异步，立即返回 task_id；升级失败可能导致设备不可用）',
+      title: 'Legacy OTA upgrade', description: '旧升级入口已停用，请使用 ota_upgrade_bound。',
       inputSchema: { device_id: zz.number(), firmware_id: zz.number(), chunk_size: zz.number().optional() },
-    }, async (args) => {
-      const r = ota.startUpgrade(args.device_id, args.firmware_id, args.chunk_size)
-      return { content: [{ type: 'text', text: JSON.stringify(r) }] }
+    }, async () => { throw new Error('旧升级入口已停用，请用 ota_upgrade_bound。') })
+    tools.registerTool('ota_upgrade_bound', {
+      title: 'Upgrade firmware on a bound device',
+      description: '发起一次升级。先确认用户指定的设备和固件。expected_device 取实际设备快照的 id/name/mode/transport/ip/port/serialPath/baudRate/parity/stopBits/dataBits/flowControl/slaveId/timeoutMs，固件 size 和 crc32 来自 list_firmwares。request_id 使用小写 UUID，结果丢失先用 ota_status 查询，不生成新 ID 重试。',
+      annotations: { destructiveHint: true },
+      inputSchema: { request_id: zz.string().uuid(), device_id: zz.number().int().positive(), firmware_id: zz.number().int().positive(),
+        expected_device: zz.record(zz.unknown()), size: zz.number().int().positive(), crc32: zz.number().int().min(0).max(0xffffffff),
+        chunk_size: zz.number().int().min(1).max(128).optional() },
+    }, async args => {
+      try {
+        const result = ota.startUpgrade(args)
+        return { content: [{ type: 'text', text: JSON.stringify(result) }] }
+      } catch (error: any) {
+        return { isError: true, content: [{ type: 'text', text: JSON.stringify({ error: error.message, code: error.code, status: error.statusCode }) }] }
+      }
     })
 
     tools.registerTool('ota_status', {
-      title: 'OTA status', description: '查升级进度（发起后用 ota_status 轮询）',
-      inputSchema: { device_id: zz.number() },
+      title: 'OTA status', description: '查看设备升级或按 task_id（原 request_id）查询指定回执。',
+      inputSchema: { device_id: zz.number(), task_id: zz.string().uuid().optional() },
     }, async (args) => {
-      const s = ota.getStatus(args.device_id) as any
-      return { content: [{ type: 'text', text: JSON.stringify({ state: s.state, current_block: s.currentBlock ?? 0, total_blocks: s.totalBlocks ?? 0, percent: s.percent ?? 0, ...(s.error ? { error: s.error } : {}) }) }] }
+      const s = ota.getStatus(args.device_id, args.task_id) as any
+      return { content: [{ type: 'text', text: JSON.stringify({ task_id: s.task_id, state: s.state, current_block: s.currentBlock ?? 0, total_blocks: s.totalBlocks ?? 0, percent: s.percent ?? 0, ...(s.error ? { error: s.error } : {}) }) }] }
     })
 
     tools.registerTool('ota_abort', {

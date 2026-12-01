@@ -11,6 +11,7 @@ import * as storePlugin from '../packages/store/src/index.ts'
 import { registerResourceCleanup, throwCleanupErrors } from '../packages/core/src/resource-close.ts'
 import { Recorder } from '../packages/mcp/src/recorder.ts'
 import { OtaEngine } from '../packages/ota/src/engine.ts'
+import type { UpgradeRequest } from '../packages/ota/src/engine.ts'
 import * as pollerPlugin from '../packages/poller/src/index.ts'
 import { DeviceSlaves } from '../packages/slave/src/devices.ts'
 
@@ -116,12 +117,7 @@ try {
   recordCfg.createRegister(group.id, device.id, 'synthetic word', 3, 0)
   const callbacks = new Map<string, Function>(), recorder = new Recorder({ on(name: string, callback: Function) { callbacks.set(name, callback) } }, recordCfg)
   const id = recorder.startRecording(device.id, 100, 60000, undefined, 1), timer = (recorder as any).timers.get(id), done = recorder.close(); assert.equal(recorder.close(), done); await done; assert(timer._destroyed); assert.equal(recorder.getRecording(id)!.status, 'done'); assert.throws(() => recorder.startRecording(device.id, 100, 1000, undefined, 1), /closed/); await recordCfg.close(); callbacks.get('poller/result')?.({ objectId: device.id, points: [] })
-  const ota = new OtaEngine({}), busy = deferred<void>(); (ota as any).busy.set(1, busy.promise); const otaClose = ota.close(); let finished = false; void otaClose.then(() => { finished = true }); await tick(); assert.equal(finished, false); assert.throws(() => ota.startUpgrade(1, 1), /closing or closed/); busy.resolve(); await otaClose; assert.equal(ota.close(), otaClose)
-  const exchange = deferred<void>(); let resumes = 0, reconnects = 0
-  const upgrading = new OtaEngine({ config: { getObject: () => ({ id: 1 }) }, poller: { pauseObject() {}, async getRawSocket() { await exchange.promise; throw new Error('synthetic accepted upgrade failure') }, resumeObject() { resumes++ }, async reconnectDevice() { reconnects++ } } })
-  ;(upgrading as any).readFirmware = () => ({ content: Buffer.alloc(0), rec: {} })
-  upgrading.startUpgrade(1, 1); const ending = upgrading.close(); exchange.resolve(); await ending
-  assert.equal(upgrading.getStatus(1).state, 'failed'); assert.equal(resumes, 0); assert.equal(reconnects, 0, 'accepted OTA shutdown must not reconnect a producer being disposed')
+  const ota = new OtaEngine({}), busy = deferred<void>(); (ota as any).busy.set(1, busy.promise); const otaClose = ota.close(); let finished = false; void otaClose.then(() => { finished = true }); await tick(); assert.equal(finished, false); assert.throws(() => ota.startUpgrade({} as UpgradeRequest), /closing or closed/); busy.resolve(); await otaClose; assert.equal(ota.close(), otaClose)
   let engine: any, otherDriverStopped = 0
   pollerPlugin.apply({ on() {}, provide(_name: string, value: any) { engine = value } } as any, { pollIntervalMs: 1000 } as any)
   const disconnectError = new Error('synthetic driver disconnect error')

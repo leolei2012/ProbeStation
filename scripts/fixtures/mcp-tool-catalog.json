@@ -1,5 +1,5 @@
 {
-  "baseline": "write ownership: manual review remains blocked without sender termination proof",
+  "baseline": "fixed-channel OTA adds ota_upgrade_bound",
   "names": [
     "get_register_edit_snapshot",
     "update_register",
@@ -55,8 +55,9 @@
     "upload_firmware",
     "list_firmwares",
     "ota_upgrade",
+    "ota_upgrade_bound",
     "ota_status",
     "ota_abort"
   ],
-  "sha256": "662f5f149def5795e7e6ae94cba8d9dde1e9c32f332ef4475dba4c49352f2105"
+  "sha256": "4b1a5e4f9f8753130394dc5d10fc6be874de8ce209082a6b6be2788c6807a552"
 }

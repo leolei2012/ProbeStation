@@ -2,13 +2,13 @@ import { registerRecordingAttention } from './recording-attention.ts'
 import { registerAlarmSettings } from './alarm-settings.ts'
 import { registerPersistenceStatus } from './persistence-status.ts'
 import { registerRegisterWrite } from './register-write.ts'
-import { deviceWriteRefusal } from '../../core/src/device-write-policy.ts'
+import { registerOtaUpgrade } from './ota-upgrade.ts'
 import { registerLogCleanup } from './log-cleanup.ts'
 import { validSlaveId } from '../../core/src/sample-source.ts'
 import type { Context } from 'cordis'
 import type {} from './events.ts'
 import z from 'schemastery'
-import Fastify, { type FastifyInstance, type FastifyRequest, type FastifyReply } from 'fastify'
+import Fastify, { type FastifyInstance } from 'fastify'
 import websocket from '@fastify/websocket'
 import fastifyStatic from '@fastify/static'
 import compress from '@fastify/compress'
@@ -115,8 +115,11 @@ export function apply(ctx: Context, config: Config): void {
       if (!Buffer.isBuffer(content) || content.length === 0) return reply.code(400).send({ error: 'empty firmware body' })
       return ota.uploadFirmware(name, version, content)
     })
-    fastify.get('/api/ota/status', async (req: any) => ota.getStatus(Number((req.query as any).device_id)))
-    fastify.post('/api/ota/upgrade', async (_req: FastifyRequest, reply: FastifyReply) => reply.code(503).header('Cache-Control', 'no-store').send(deviceWriteRefusal()))
+    fastify.get('/api/ota/status', async (req: any, reply: any) => {
+      reply.header('Cache-Control', 'no-store')
+      return ota.getStatus(Number(req.query.device_id), typeof req.query.task_id === 'string' ? req.query.task_id : undefined)
+    })
+    registerOtaUpgrade(fastify, ota)
     fastify.post('/api/ota/abort', async (req: any) => ota.abort((req.body as any).device_id))
 
     // ── Objects ─────────────────────────────────────────────

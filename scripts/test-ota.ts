@@ -1,8 +1,15 @@
-import { mkdtempSync } from 'node:fs'
+import assert from 'node:assert/strict'
+import { randomUUID } from 'node:crypto'
+import { EventEmitter } from 'node:events'
+import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, relative } from 'node:path'
 import { ConfigStore } from '../packages/config/src/index.ts'
 import { OtaEngine } from '../packages/ota/src/engine.ts'
+import * as pollerPlugin from '../packages/poller/src/index.ts'
+import { otaWriteTarget, registerWriteSource } from '../packages/core/src/guarded-register-write.ts'
+import { registerOtaUpgrade } from '../packages/api/src/ota-upgrade.ts'
+import Fastify from 'fastify'
 import { crc32, crc16, CMD_START, CMD_DATA, CMD_END, CMD_STATUS, ST_OK, ST_BAD_BLOCK } from '../packages/ota/src/frame.ts'
 
 // ── 0x41 IAP 从站核心（PDU 级状态机，与 MB-RTU modbus_slave.c 一致）──
@@ -67,11 +74,13 @@ function tcpSlave(unitId: number, core: ReturnType<typeof makeIapCore>) {
 }
 
 function makeFakeSocket(respond: (f: Buffer) => Buffer) {
-  const listeners: Array<(c: Buffer) => void> = []
+  const events = new EventEmitter()
   return {
-    on: (ev: string, cb: any) => { if (ev === 'data') listeners.push(cb); return this },
-    off: (ev: string, cb: any) => { if (ev === 'data') { const i = listeners.indexOf(cb); if (i >= 0) listeners.splice(i, 1) } },
-    write: (frame: Buffer, cb?: any) => { const resp = respond(frame); cb?.(); setTimeout(() => { for (const l of listeners) l(resp) }, 1); return true },
+    events, async open() {}, async close() {}, ready: () => true,
+    write(frame: Buffer) {
+      const resp = respond(frame)
+      setImmediate(() => { events.emit('data', resp.subarray(0, 2)); events.emit('data', resp.subarray(2)) })
+    },
   }
 }
 
@@ -80,12 +89,14 @@ function makeEngine(transport: 'tcp' | 'rtu', respond: (f: Buffer) => Buffer, co
   if (transport === 'rtu') cfg.createObject('rtu-test', '', 502, 'master', { transport: 'rtu', serialPath: 'COM_TEST', slaveId: 1 })
   else cfg.createObject('tcp-test', '127.0.0.1', 502, 'master', { transport: 'tcp', slaveId: 1 })
   const fwDir = mkdtempSync(join(tmpdir(), 'ota-test-'))
-  const socket = makeFakeSocket(respond)
-  const fakeCtx: any = {
-    config: cfg,
-    poller: { pauseObject: () => {}, resumeObject: () => {}, reconnectDevice: () => {}, getRawSocket: async () => socket },
-  }
-  return { engine: new OtaEngine(fakeCtx, fwDir), cfg, core }
+  const fakeCtx: any = { config: cfg, on() {}, provide(name: string, value: any) { this[name] = value } }
+  pollerPlugin.apply(fakeCtx, { pollIntervalMs: 1000, connectRetryMs: 0, watchdogTimeoutMs: 30000, autoResetFailThreshold: 0, autoResetCooldownMs: 0 })
+  return { engine: new OtaEngine(fakeCtx, fwDir, () => makeFakeSocket(respond)), cfg, core, fwDir, fakeCtx }
+}
+
+function removeFixture(dir: string) {
+  assert.match(relative(tmpdir(), dir), /^ota-test-[a-zA-Z0-9]+$/)
+  rmSync(dir, { recursive: true, force: true })
 }
 
 const FW = Buffer.alloc(300)
@@ -93,23 +104,80 @@ for (let i = 0; i < 300; i++) FW[i] = (i * 7 + 3) & 0xff
 
 async function runScenario(transport: 'tcp' | 'rtu', core: ReturnType<typeof makeIapCore>, label: string) {
   const respond = transport === 'rtu' ? rtuSlave(1, core) : tcpSlave(1, core)
-  const { engine, cfg } = makeEngine(transport, respond, core)
+  const { engine, cfg, fwDir } = makeEngine(transport, respond, core)
   const up = engine.uploadFirmware('test', '1.0', FW)
   if (up.crc32 !== crc32(FW)) throw new Error('crc32 mismatch')
-  const devId = cfg.listObjects()[0].id
-  engine.startUpgrade(devId, up.firmware_id, 128)
+  const dev = cfg.listObjects()[0], devId = dev.id
+  const args = { ...up, device_id: devId, expected_device: otaWriteTarget(dev), request_id: randomUUID() }
+  const app = Fastify()
+  registerOtaUpgrade(app, engine)
+  const send = (url: string, payload: object) => app.inject({ method: 'POST', url, payload, headers: { 'x-probestation-write': '1' } })
+  assert.equal((await send('/api/ota/upgrade', args)).statusCode, 503)
+  assert.equal((await send('/api/ota/upgrade/bound', { ...args, crc32: 0 })).statusCode, 409)
+  assert.equal(core.state.active, false)
+  const first = await send('/api/ota/upgrade/bound', args)
+  assert.equal(first.statusCode, 200, first.body)
+  assert.equal(first.json().task_id, args.request_id)
+  assert.equal((await send('/api/ota/upgrade/bound', args)).json().task_id, args.request_id)
   for (let i = 0; i < 200; i++) {
     const s: any = engine.getStatus(devId)
     if (s.state === 'done') break
-    if (s.state === 'failed') throw new Error('failed: ' + s.error)
+    if (s.state === 'failed' || s.state === 'unknown') throw new Error('failed: ' + s.error)
     await new Promise((r) => setTimeout(r, 10))
   }
   const s: any = engine.getStatus(devId)
   if (s.state !== 'done') throw new Error(label + ' not done: ' + s.state)
   if (!core.state.received.equals(FW)) throw new Error(label + ' firmware mismatch')
   if (core.state.crc32 !== up.crc32) throw new Error(label + ' slave crc32 mismatch')
+  assert.equal(cfg.getBoundOta(args.request_id)?.state, 'done')
+  assert.equal((await send('/api/ota/upgrade/bound', { ...args, chunk_size: 64 })).statusCode, 409)
+  await app.close()
+  await engine.close()
+  await cfg.close()
+  removeFixture(fwDir)
   console.log(label + ' 升级完成: ' + FW.length + 'B / ' + core.state.blockLog.length + '块, crc32=0x' + up.crc32.toString(16))
   return core.state.blockLog
+}
+
+// A stale device or incorrect response must stop the operation before any further frame.
+for (const mode of ['stale-target', 'config-change', 'wrong-unit'] as const) {
+  const core = makeIapCore()
+  const respond = rtuSlave(1, core)
+  let writes = 0
+  const { cfg, engine, fwDir, fakeCtx } = makeEngine('rtu', frame => {
+    writes++
+    if (mode === 'config-change') cfg.updateObject(device.id, { serialPath: 'COM_CHANGED' })
+    return mode === 'wrong-unit' ? rtuSlave(2, core)(frame) : respond(frame)
+  }, core)
+  const device = cfg.listObjects()[0]
+  const fw = engine.uploadFirmware('test', '1.0', FW)
+  const args = { ...fw, device_id: device.id, expected_device: otaWriteTarget(device), request_id: randomUUID() }
+  if (mode === 'stale-target') {
+    assert.throws(() => engine.startUpgrade({ ...args, expected_device: { ...args.expected_device, serialPath: 'COM_CHANGED' } }), /目标已变化/)
+    assert.equal(writes, 0)
+  } else {
+    const group = cfg.createGroup(device.id, 'control', 3, 1, 1)
+    const point = cfg.createRegister(group.id, device.id, 'test', 3, 1)
+    const source = registerWriteSource(device, group, point)
+    const prepared = cfg.prepareRegisterWrite(point.id, 1, source)
+    engine.startUpgrade(args)
+    assert.throws(() => cfg.prepareRegisterWrite(point.id, 1, source), /固件升级/)
+    assert.equal(cfg.claimRegisterWrite(prepared.id).operation.state, 'not-sent')
+    await engine.close()
+    assert.equal(writes, 1)
+    assert.equal(engine.getStatus(device.id).state, 'unknown')
+    assert.equal(new OtaEngine(fakeCtx, fwDir).getStatus(device.id).state, 'unknown')
+    assert.equal(cfg.getBoundOta(args.request_id)?.state, 'unknown')
+    if (mode === 'wrong-unit') {
+      const reopened = new OtaEngine(fakeCtx, fwDir, () => { throw new Error('Unexpected send') })
+      assert.equal(reopened.startUpgrade(args).task_id, args.request_id)
+      assert.throws(() => reopened.startUpgrade({ ...args, request_id: randomUUID() }), /未完成/)
+      await reopened.close()
+    }
+  }
+  await engine.close()
+  await cfg.close()
+  removeFixture(fwDir)
 }
 
 // 场景 1：RTU 正常流程

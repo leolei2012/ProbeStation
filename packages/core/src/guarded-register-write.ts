@@ -1,21 +1,34 @@
 /** Shared wire contract. Configuration IDs alone are not a write destination. */
 export function registerWriteSource(device: any, group: any, register: any) {
   return {
-    device: { id: device.id, name: device.name, mode: device.mode, transport: device.transport, ip: device.ip, port: device.port,
-      serialPath: device.serialPath ?? null, baudRate: device.baudRate, parity: device.parity, stopBits: device.stopBits,
-      dataBits: device.dataBits, flowControl: device.flowControl },
+    device: writeDevice(device),
     group: { id: group.id, objectId: register.objectId, slaveId: group.slaveId, functionCode: group.functionCode, startAddress: group.startAddress, quantity: group.quantity },
     register: { id: register.id, groupId: register.groupId, objectId: register.objectId, startAddress: register.startAddress, dataType: register.dataType,
       alias: register.alias ?? null, factor: register.factor ?? 1, offset: register.offset ?? 0 },
   }
 }
 export type RegisterWriteSource = ReturnType<typeof registerWriteSource>
+function writeDevice(device: any) {
+  return { id: device.id, name: device.name, mode: device.mode, transport: device.transport, ip: device.ip, port: device.port,
+    serialPath: device.serialPath ?? null, baudRate: device.baudRate, parity: device.parity, stopBits: device.stopBits,
+    dataBits: device.dataBits, flowControl: device.flowControl }
+}
+export function otaWriteTarget(device: any) {
+  return { ...writeDevice(device), slaveId: device.slaveId, timeoutMs: device.timeoutMs }
+}
+export interface BoundOtaPlan {
+  id: string; scope: string; revision: string; channel: string
+  device: ReturnType<typeof otaWriteTarget>
+  firmwareId: number; size: number; crc32: number; chunkSize: number
+}
+export type BoundOtaState = 'sending' | 'done' | 'not-sent' | 'unknown'
+export interface BoundOtaReceipt { plan: BoundOtaPlan; state: BoundOtaState; message: string }
 export function registerWriteChannel(device: { transport: string; ip: string; port: number; serialPath: string | null }) {
   return device.transport === 'tcp' ? `tcp:${device.ip.toLowerCase()}:${device.port}` : `rtu:${String(device.serialPath).toLowerCase().replace(/^\\\\\.\\/, '')}`
 }
 export interface PendingRegisterWrites { version: 1; deviceId: number; registerId?: number; channel: string; operations: GuardedWriteResult[] }
 /** JSON object key order is not part of a Modbus destination. Preserve strict field/value checks. */
-export function registerWriteSourceMatches(expected: unknown, actual: RegisterWriteSource): boolean {
+export function registerWriteSourceMatches(expected: unknown, actual: object): boolean {
   const equal = (a: unknown, b: unknown): boolean => {
     if (a === b) return true
     if (!a || !b || typeof a !== 'object' || typeof b !== 'object' || Array.isArray(a) || Array.isArray(b)) return false

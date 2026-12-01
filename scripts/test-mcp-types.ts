@@ -9,6 +9,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
 import * as configPlugin from '../packages/config/src/index.ts'
 import * as mcpPlugin from '../packages/mcp/src/index.ts'
+import { otaWriteTarget } from '../packages/core/src/guarded-register-write.ts'
 import { verifyForwardingIdentity, createDefaultProtocolFixture } from '../packages/mcp/test/tool-registrar-contract.ts'
 
 class FakeHttp extends EventEmitter {
@@ -19,17 +20,23 @@ class FakeHttp extends EventEmitter {
 const expectedCatalog: { baseline: string; names: string[]; sha256: string } = JSON.parse(readFileSync(new URL('./fixtures/mcp-tool-catalog.json', import.meta.url), 'utf8'))
 const canonical = (value: unknown): unknown => Array.isArray(value) ? value.map(canonical) : value !== null && typeof value === 'object' ? Object.fromEntries(Object.entries(value).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0).map(([key, item]) => [key, canonical(item)])) : value
 const source = readFileSync(new URL('../packages/mcp/src/index.ts', import.meta.url), 'utf8')
-assert.equal((source.match(/^    tools\.registerTool\(/gm) ?? []).length, 45)
+assert.equal((source.match(/^    tools\.registerTool\(/gm) ?? []).length, 46)
 verifyForwardingIdentity()
 
 const ctx = new Context(), fakeHttp = new FakeHttp(), clients: Client[] = [], servers: McpServer[] = []
-let cacheReads = 0, legacyWrites = 0
+let cacheReads = 0, legacyWrites = 0, otaStarts = 0
 try {
   await ctx.plugin(configPlugin, { dbPath: ':memory:' }); const cfg = ctx.get('config', false) as configPlugin.ConfigStore
   const d = cfg.createObject('synthetic MCP', 'mock.invalid', 502, 'master'), g1 = cfg.createGroup(d.id, 'source 1', 3, 0, 1), g2 = cfg.createGroup(d.id, 'source 2', 3, 0, 1, 'read', 2)
   const r1 = cfg.createRegister(g1.id, d.id, 'first', 3, 0, 'uint16'), r2 = cfg.createRegister(g2.id, d.id, 'second', 3, 0, 'uint16')
   const store = { getLatestByObject(_id: number, _area: string, slave: number) { cacheReads++; return { 0: { rawValue: slave * 10, quality: 'good', timestamp: '2026-11-08T00:00:00Z', slaveId: slave, batchId: 'synthetic-' + slave } } } }
-  await ctx.plugin({ name: 'inert-mcp-type-services', apply(context: Context) { context.provide('store', store as any); for (const name of ['poller', 'ota', 'sink']) context.provide(name as any, {} as any) } })
+  const otaRequest = { request_id: 'ad0035cf-5fb4-4b08-8ad0-c1913806eb18', device_id: d.id, firmware_id: 1, expected_device: otaWriteTarget(d), size: 256, crc32: 123 }
+  const ota = { startUpgrade(args: unknown) { assert.deepEqual(args, otaRequest); otaStarts++; return { task_id: otaRequest.request_id, device_id: d.id } } }
+  await ctx.plugin({ name: 'inert-mcp-type-services', apply(context: Context) {
+    context.provide('store', store as any)
+    context.provide('ota', ota as any)
+    for (const name of ['poller', 'sink']) context.provide(name as any, {} as any)
+  } })
   const originalCreate = http.createServer
   try { http.createServer = (() => fakeHttp) as unknown as typeof http.createServer; await ctx.plugin(mcpPlugin, { host: '127.0.0.1', port: 0 }) }
   finally { http.createServer = originalCreate }
@@ -37,10 +44,15 @@ try {
   servers.push(current)
   const connect = async (server: McpServer) => { const client = new Client({ name: 'synthetic-types', version: '1' }), [a, b] = InMemoryTransport.createLinkedPair(); clients.push(client); await Promise.all([server.connect(b), client.connect(a)]); return client }
   const client = await connect(current), listed = await client.listTools()
+  assert.equal((await client.callTool({ name: 'ota_upgrade', arguments: { device_id: d.id, firmware_id: 1 } })).isError, true)
+  assert.equal((await client.callTool({ name: 'ota_upgrade_bound', arguments: { ...otaRequest, size: 0 } })).isError, true)
+  assert.equal(otaStarts, 0)
+  assert.equal((await client.callTool({ name: 'ota_upgrade_bound', arguments: otaRequest })).isError, undefined)
+  assert.equal(otaStarts, 1)
   if (process.argv.includes('--update-catalog')) {
     expectedCatalog.names = listed.tools.map(tool => tool.name)
     expectedCatalog.sha256 = createHash('sha256').update(JSON.stringify(canonical(listed.tools))).digest('hex')
-    expectedCatalog.baseline = 'write ownership: manual review remains blocked without sender termination proof'
+    expectedCatalog.baseline = 'fixed-channel OTA adds ota_upgrade_bound'
     writeFileSync(new URL('./fixtures/mcp-tool-catalog.json', import.meta.url), JSON.stringify(expectedCatalog, null, 2) + '\n')
   }
   assert.deepEqual(listed.tools.map(tool => tool.name), expectedCatalog.names)
