@@ -30,7 +30,9 @@ DSH 的聊天视图通过会话控制器、conversation 节点、renderer、sett
 
 ## 多提供商与模型选择
 
-`assistant-providers.ts` 直接复用 DSH llm-pi-ai 同一底层依赖 `@earendil-works/pi-ai` 0.87.x 的 builtinModels、streamSimple 和 getSupportedThinkingLevels。未复制其 Cordis 适配器或 UI 源码，仍保留 ProbeStation 白名单工具、只读执行保护和人工确认。
+`assistant-providers.ts` 使用 `@earendil-works/pi-ai` 1.3.0 的 builtinModels、streamSimple 和 getSupportedThinkingLevels。该版本与 DSH v0.2.3-alpha.3 的 lockfile 对齐，ProbeStation 通过 npm 锁定发布包版本。设备工具与会话由 ProbeStation 自己管理。[DSH 模型组件清单](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.2.3-alpha.3/packages/llm/llm-pi-ai/package.json)
+
+Fireworks、Mistral、OpenRouter 和 Together 的部分旧模型从新版目录移除。ProbeStation 保留这些模型的协议和能力信息，标为「旧目录」。相同 ID 优先使用新目录。已配置的模型和端点可以继续使用，服务商已经停用的模型需要在设置中更换。
 
 已接入 17 个 API Key 提供商，包括 DeepSeek、MiniMax/中国区、Anthropic、Google、OpenAI、Moonshot/中国区等。未接入 OAuth、Bedrock、Azure、Vertex 等特殊认证流程。没有读取宿主机环境中的模型密钥。内置目录可能落后于服务商实时发布；目录外可暂用自定义 Chat Completions。
 
@@ -40,9 +42,9 @@ DSH 的聊天视图通过会话控制器、conversation 节点、renderer、sett
 
 模型增量文本在服务端内存中累积，浏览器通过现有 700 ms 轮询渐进显示，同时显示当前查询工具；最终答案与原生工具回放元数据一并保存。自定义 Chat Completions 支持 SSE 分片和工具参数拼接，也兼容返回完整 JSON 的接口。中断流不能作为完成答案写入上下文。
 
-验证：`scripts/test-assistant-providers.ts` 使用模拟 SSE 验证 DeepSeek、Anthropic、MiniMax 中国区原生协议的工具调用和回放；`scripts/test-assistant.ts` 验证提供商配置隔离及原有工具权限。测试不使用真实密钥、不接触硬件。
+验证：`scripts/test-assistant-providers.ts` 使用模拟 SSE 验证 DeepSeek、Anthropic、MiniMax 中国区和保留的 OpenRouter 旧模型执行工具调用及回放。`scripts/test-assistant.ts` 验证配置隔离和工具权限。
 
-运行环境现要求 Node.js >= 22.19.0，部署前运行 npm install。
+运行环境要求 Node.js >= 22.19.0。更新部署时运行 `npm ci` 按锁文件安装，再启动服务。
 
 ## 附件和统一助手
 

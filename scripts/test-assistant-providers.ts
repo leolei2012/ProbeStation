@@ -1,9 +1,18 @@
 import assert from 'node:assert/strict'
-import { providerCatalog, providerCompletion } from '../packages/api/src/assistant-providers'
+import { providerCatalog, providerCompletion, providerModel } from '../packages/api/src/assistant-providers'
 const tools = [{ type: 'function', function: { name: 'list_devices', description: 'List devices', parameters: { type: 'object', properties: {}, required: [] } } }]
 const sse = (events: any[]) => new Response(events.map(e => `event: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`).join(''), { headers: { 'content-type': 'text/event-stream' } })
-for (const provider of ['deepseek', 'anthropic', 'minimax-cn']) {
-  const entry = providerCatalog().find(p => p.id === provider)!.models[0]
+const catalog = providerCatalog()
+const retiredId = 'qwen/qwen3-8b'
+const oldRouter = catalog.find(p => p.id === 'openrouter')!.models.filter(m => m.id === retiredId)
+assert.equal(oldRouter.length, 1)
+assert.match(oldRouter[0].name, /旧目录/)
+assert.equal(oldRouter[0].contextWindow, 131072)
+assert.equal(providerModel('openrouter', retiredId).api, 'openai-completions')
+assert.doesNotMatch(catalog.find(p => p.id === 'openrouter')!.models[0].name, /旧目录/, 'new profiles default to the current catalog')
+assert(catalog.find(p => p.id === 'openai')!.models.some(m => m.id === 'gpt-6.1-sol'))
+for (const provider of ['deepseek', 'anthropic', 'minimax-cn', 'openrouter']) {
+  const entry = provider === 'openrouter' ? oldRouter[0] : catalog.find(p => p.id === provider)!.models[0]
   let count = 0
   const mock: typeof fetch = async (url, init) => {
     const body = JSON.parse(String(init?.body)); count++
@@ -11,7 +20,7 @@ for (const provider of ['deepseek', 'anthropic', 'minimax-cn']) {
     assert.equal(body.model, entry.id)
     assert(JSON.stringify(body).includes('list_devices'))
     if (count === 2) assert(JSON.stringify(body).includes('tool-1'))
-    if (provider === 'deepseek') {
+    if (provider === 'deepseek' || provider === 'openrouter') {
       assert(String(url).endsWith('/chat/completions'))
       const delta = count === 1 ? { tool_calls: [{ index: 0, id: 'tool-1', type: 'function', function: { name: 'list_devices', arguments: '{}' } }] } : { content: '完成' }
       return new Response(`data: ${JSON.stringify({ id: 'reply', choices: [{ index: 0, delta, finish_reason: count === 1 ? 'tool_calls' : 'stop' }] })}\n\ndata: [DONE]\n\n`, { headers: { 'content-type': 'text/event-stream' } })
@@ -24,7 +33,8 @@ for (const provider of ['deepseek', 'anthropic', 'minimax-cn']) {
   const messages: any[] = [{ role: 'system', content: 'Test' }, { role: 'user', content: 'List devices' }]
   const first = await providerCompletion(config, messages, tools, new AbortController().signal, mock)
   assert.equal(first.tool_calls[0].function.name, 'list_devices')
-  messages.push({ role: 'assistant', ...first }, { role: 'tool', tool_call_id: first.tool_calls[0].id, content: '[]' })
+  const saved = JSON.parse(JSON.stringify(first))
+  messages.push({ role: 'assistant', ...saved }, { role: 'tool', tool_call_id: first.tool_calls[0].id, content: '[]' })
   let streamed = ''
   const last = await providerCompletion(config, messages, tools, new AbortController().signal, mock, text => { streamed += text })
   assert.equal(streamed, '完成')

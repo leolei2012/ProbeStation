@@ -52,7 +52,7 @@ try {
   if (process.argv.includes('--update-catalog')) {
     expectedCatalog.names = listed.tools.map(tool => tool.name)
     expectedCatalog.sha256 = createHash('sha256').update(JSON.stringify(canonical(listed.tools))).digest('hex')
-    expectedCatalog.baseline = 'bound OTA and read-only register recovery status'
+    expectedCatalog.baseline = 'bound OTA and active register-write status'
     writeFileSync(new URL('./fixtures/mcp-tool-catalog.json', import.meta.url), JSON.stringify(expectedCatalog, null, 2) + '\n')
   }
   assert.deepEqual(listed.tools.map(tool => tool.name), expectedCatalog.names)

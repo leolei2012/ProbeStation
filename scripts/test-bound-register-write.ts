@@ -118,11 +118,14 @@ try {
   const result = await execute(lost.id); assert.equal(result.json().state, 'unknown', result.body)
   const afterLost = frames.length
   assert.equal((await execute(lost.id)).json().state, 'unknown'); assert.equal(frames.length, afterLost)
-  assert.equal((await app.inject({ method: 'POST', url: `/api/registers/${r.id}/write/prepare`, headers, payload: { version: 1, value: '65538', source: source() } })).statusCode, 409)
+  assert.deepEqual(cfg.pendingRegisterWritesForPoint(r.id).operations, [])
   const review = await app.inject({ method: 'POST', url: `/api/register-writes/${lost.id}/review-unknown`, headers, payload: { confirmedOnSite: true } })
   assert.equal(review.statusCode, 404, 'obsolete manual review API is removed')
   assert.equal(cfg.getRegisterWrite(lost.id).state, 'unknown'); assert.equal(frames.length, afterLost)
   echo = true
+  const afterTimeout = await prepare('65539')
+  assert.equal((await execute(afterTimeout.id)).json().state, 'acknowledged')
+  assert.equal(frames.length, afterLost + 1, 'an expired response does not prevent a fresh command')
   cfg.updateObject(d.id, { transport: 'rtu', serialPath: 'COM77', baudRate: 9600 })
   const rtu = await prepare('65538')
   assert.equal((await execute(rtu.id)).json().state, 'acknowledged'); assert.equal(frames.at(-1)![0], 9); assert.equal(frames.at(-1)![1], 16)
@@ -155,11 +158,24 @@ try {
   corrupt = true; exception = 1
   assert.equal((await execute(bad.id)).json().state, 'unknown'); corrupt = false
   exception = undefined
+  const db = (cfg as unknown as { connection: DatabaseSync }).connection
+  const reviewed = await Promise.all(Array.from({ length: 7 }, () => prepare('1')))
+  const retainReceipt = db.prepare("UPDATE register_write_operations SET state='reviewed-unknown' WHERE id=?")
+  for (const row of reviewed) retainReceipt.run(row.id)
+  const pending = await app.inject({ method: 'GET', url: `/api/registers/${r.id}/write/pending`, headers })
+  assert.equal(pending.statusCode, 200, pending.body)
+  assert.deepEqual(pending.json().operations, [])
   assert.equal(cfg.pendingRegisterWritesForPoint(r.id).channel, 'rtu:com77')
-  assert.equal(cfg.listPendingRegisterWrites(d.id).operations[0].id, bad.id, 'RTU blockers are discoverable without the original browser receipt')
+  const beforeNew = frames.length
+  assert.equal((await execute(reviewed[0].id)).json().state, 'unknown')
+  assert.equal(cfg.getRegisterWrite(bad.id).state, 'unknown')
+  assert.equal(frames.length, beforeNew, 'looking up or replaying an old ID cannot emit a frame')
+  const newRtuCommand = await prepare('0')
+  assert.equal((await execute(newRtuCommand.id)).json().state, 'acknowledged')
+  assert.equal(frames.length, beforeNew + 1, 'seven old receipts do not prevent new RTU writes')
   const tamper = await execute(wide.id, { version: 1, value: 0 }); assert.equal(tamper.statusCode, 400)
   assert.equal((await app.inject({ method: 'POST', url: `/api/registers/${r.id}/write/prepare`, headers: { ...headers, origin: 'https://elsewhere.example' }, payload: { version: 1, value: 1, source: source() } })).statusCode, 403)
-  console.log('BOUND REGISTER WRITE OK: real API/config/poller/private transport with fake wire; FC06 0x1000 0/1, FC16 LE, TCP/RTU, prepare-only, source/ABA/queue/connect/final-gate checks, replay, unknown quarantine, no firmware or physical I/O')
+  console.log('BOUND REGISTER WRITE OK: real API/config/poller with fake wire; FC06/FC16, TCP/RTU, ownership, replay, and new writes after unknown receipts')
 } finally { await app.close(); await engine.stopAll(); await cfg.close() }
 
 if (!process.argv.includes('--memory-only')) {
@@ -181,7 +197,7 @@ try {
   assert.equal(memory.getRegisterWrite(pending.id).state, 'sending', 'a new lifetime cannot prove the original sender stopped')
   assert.equal(memory.listPendingRegisterWrites(d.id).operations[0].id, pending.id, 'a fresh client can discover prior-process blockers without knowing their IDs')
   assert.equal(memory.claimRegisterWrite(pending.id).claimed, false)
-  assert.throws(() => memory.prepareRegisterWrite(r.id, 0, getSource()), /结果未知/)
+  assert.throws(() => memory.prepareRegisterWrite(r.id, 0, getSource()), /正在处理/)
   assert.throws(() => memory.finishRegisterWrite(pending.id, 'not-sent', 'not the owner'), /发送所有权/)
   assert.equal(memory.claimRegisterWrite(beforeReopen.id).operation.state, 'not-sent')
   console.log('BOUND GENERATION OK: persisted SQLite triggers, external-writer ABA, synchronous send exclusion, reopen invalidation and restart unknown outcomes')

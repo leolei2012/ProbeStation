@@ -73,7 +73,7 @@ export class RegisterWrites {
     if (!row) throw writeConflict('写入计划不存在。')
     const legacyReview = row.state === 'reviewed-unknown'
     return { version: 1, id, state: (legacyReview ? 'unknown' : row.state) as GuardedWriteState, plan: JSON.parse(String(row.plan)),
-      message: legacyReview ? '旧版人工核实记录不能证明原发送者已停止；原结果仍未知，保持通道阻止。' : String(row.message) }
+      message: legacyReview ? '历史写入已结束，原结果仍未知。此记录仅供查询。' : String(row.message) }
   }
   get(id: string) {
     const db = this.database(), result = this.row(db, id)
@@ -117,7 +117,7 @@ export class RegisterWrites {
       if (device.transport === 'tcp' && (!net.isIP(device.ip) || !Number.isInteger(device.port) || device.port < 1 || device.port > 65535)) throw writeConflict('TCP 升级需要明确的 IP 地址和端口。')
       if (device.transport === 'rtu' && (!device.serialPath || device.dataBits !== 8 || !Number.isInteger(device.baudRate) || device.baudRate < 300 || device.baudRate > 4000000 || !['none', 'even', 'odd'].includes(device.parity) || ![1, 2].includes(device.stopBits) || !['none', 'rtscts', 'xonxoff'].includes(device.flowControl))) throw writeConflict('RTU 升级串口参数无效。')
       const channel = registerWriteChannel(deviceTarget)
-      if (this.channelHasOta(db, channel) || db.prepare("SELECT id FROM register_write_operations WHERE channel=? AND state IN ('sending','unknown','reviewed-unknown') LIMIT 1").get(channel)) throw writeConflict('该通道已有未完成写入或升级，请查看原结果。')
+      if (this.channelHasOta(db, channel) || this.channelHasRegisterSend(db, channel)) throw writeConflict('该通道已有未完成写入或升级，请查看原结果。')
       const plan: BoundOtaPlan = { id, scope: this.scope(), revision: this.revision(db), channel, device: deviceTarget, firmwareId, size, crc32, chunkSize }
       db.prepare("INSERT INTO ota_write_operations(id,channel,device_id,state,plan) VALUES(?,?,?,'sending',?)").run(id, channel, deviceTarget.id, JSON.stringify(plan))
       return { receipt: { plan, state: 'sending' as const, message: '' }, claimed: true }
@@ -144,9 +144,13 @@ export class RegisterWrites {
   pending(device: any, registerId?: number): PendingRegisterWrites {
     if (!device) throw Object.assign(new Error('设备或点位不存在。'), { statusCode: 404 })
     const channel = registerWriteChannel(device)
-    const rows = this.database().prepare("SELECT id FROM register_write_operations WHERE channel=? AND state IN ('sending','unknown','reviewed-unknown') ORDER BY rowid").all(channel)
-    const operations = rows.map(row => this.get(String(row.id))).filter(row => row.state === 'sending' || row.state === 'unknown')
+    const rows = this.database().prepare("SELECT id FROM register_write_operations WHERE channel=? AND state='sending' ORDER BY rowid").all(channel)
+    const operations = rows.map(row => this.get(String(row.id))).filter(row => row.state === 'sending')
     return { version: 1, deviceId: device.id, ...(registerId === undefined ? {} : { registerId }), channel, operations }
+  }
+  private channelHasRegisterSend(db: DatabaseSync, channel: string) {
+    // Unknown receipts are terminal. Only an outstanding send owns the channel.
+    return !!db.prepare("SELECT id FROM register_write_operations WHERE channel=? AND state='sending' LIMIT 1").get(channel)
   }
   prepare(id: number, value: unknown, expected: unknown, method?: unknown, requestId?: string): GuardedWriteResult {
     return this.transaction(db => {
@@ -188,7 +192,7 @@ export class RegisterWrites {
       }
       const channel = device.transport === 'tcp' ? `tcp:${device.ip.toLowerCase()}:${device.port}` : `rtu:${String(device.serialPath).toLowerCase().replace(/^\\\\\.\\/, '')}`
       if (this.channelHasOta(db, channel)) throw writeConflict('该通道有进行中或结果未知的固件升级，请查看固件页。')
-      if (db.prepare("SELECT id FROM register_write_operations WHERE channel=? AND state IN ('sending','unknown','reviewed-unknown')").get(channel)) throw Object.assign(writeConflict('此通道有执行中或结果未知的写入，请查看上次记录；无法证明原发送者已停止时保持阻止。'), { code: 'REGISTER_WRITE_BLOCKED' })
+      if (this.channelHasRegisterSend(db, channel)) throw Object.assign(writeConflict('此通道有写入正在处理，请重新检查状态。'), { code: 'REGISTER_WRITE_BLOCKED' })
       const plan: GuardedWritePlan = { version: 1, id: requestId ?? randomUUID(), scope: this.scope(), revision: this.revision(db), channel, source,
         value: String(parsed), words, functionCode: method === 'multiple' || words.length > 1 ? 16 : 6, timeoutMs: Math.max(100, Math.min(60000, device.timeoutMs || 3000)), expiresAt: Date.now() + 120000 }
       db.prepare("INSERT INTO register_write_operations(id,channel,state,plan) VALUES(?,?,'prepared',?)").run(plan.id, channel, JSON.stringify(plan))
@@ -200,8 +204,8 @@ export class RegisterWrites {
       const operation = this.refreshPrepared(db, id)
       if (operation.state !== 'prepared') return { operation, claimed: false }
       this.assertPlan(db, operation.plan)
-      if (this.channelHasOta(db, operation.plan.channel) || db.prepare("SELECT id FROM register_write_operations WHERE channel=? AND state IN ('sending','unknown','reviewed-unknown')").get(operation.plan.channel)) {
-        db.prepare("UPDATE register_write_operations SET state='not-sent',message='通道已有未完成的操作，本次未发送；请查看并处理上次操作。' WHERE id=? AND state='prepared'").run(id)
+      if (this.channelHasOta(db, operation.plan.channel) || this.channelHasRegisterSend(db, operation.plan.channel)) {
+        db.prepare("UPDATE register_write_operations SET state='not-sent',message='通道正被写入或升级占用，本次未发送。' WHERE id=? AND state='prepared'").run(id)
         return { operation: this.row(db, id), claimed: false }
       }
       db.prepare("UPDATE register_write_operations SET state='sending',message='正在发送，请勿重复操作。' WHERE id=?").run(id)

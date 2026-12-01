@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { randomUUID } from 'node:crypto'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { hookDriver } from './fixtures/component-hook-driver.ts'
 import { registerWriteSource, registerWriteSourceMatches, type GuardedWriteResult } from '../packages/core/src/guarded-register-write.ts'
@@ -20,7 +21,13 @@ try {
     const calls: any[] = []
     const request = async (path: string, body?: any) => {
       calls.push({ path, body })
-      if (path.endsWith('/prepare')) { assert.deepEqual(body.source, source); operation = makeOperation(body.value); operation.plan.functionCode = body.method === 'multiple' ? 16 : 6; return operation }
+      if (path.endsWith('/prepare')) {
+        assert.deepEqual(body.source, source)
+        operation = makeOperation(body.value)
+        operation.id = operation.plan.id = randomUUID()
+        operation.plan.functionCode = body.method === 'multiple' ? 16 : 6
+        return operation
+      }
       if (path.endsWith('/execute')) { writes++; assert.deepEqual(body, { version: 1 }); if (loseResponse) { operation.state = 'unknown'; throw Error('synthetic lost response') }; operation.state = 'acknowledged'; operation.message = 'Matching Modbus receipt'; return operation }
       assert.equal(body, undefined, 'result lookup is read-only'); return operation
     }
@@ -53,22 +60,37 @@ try {
       driver.one('input', p => p.type !== 'checkbox').props.onChange({ target: { value: '1' } }); driver.render()
       loseResponse = true; button(driver, writeLabel).props.onClick(); await settle(driver)
       assert.equal(writes, 3); assert(renderToStaticMarkup(driver.tree).includes('synthetic lost response'))
+      const [savedKey] = memory.keys()
       const checks = calls.length
       button(driver, english ? 'Check result' : '查询结果').props.onClick(); await settle(driver)
       assert.equal(calls.length, checks + 1); assert.equal(writes, 3)
       assert.equal(button(driver, writeLabel).props.disabled, true)
+      assert.equal(driver.one('input').props.disabled, false)
+      assert.equal(driver.one('input').props.value, '', 'the old write value is discarded from the form')
+      assert.equal(memory.has(savedKey), false, 'a finished unknown receipt is no longer restored as a pending write')
       const unresolved = renderToStaticMarkup(driver.tree)
       assert.doesNotMatch(unresolved, /type="checkbox"|Record review|记录现场核实|解除阻塞/)
-      operation.state = 'acknowledged'
-      operation.message = 'Matching Modbus receipt'
+      const oldId = operation.id
+      memory.set(savedKey, oldId) // A tab saved the old request before this version was installed.
+      operation.message = 'Old receipt with no valid echo'
+      const reopened = hookDriver('RegisterWriteModal.tsx', 'RegisterWriteModal', { ...scope, writeRequest: request }, props)
+      try {
+        await settle(reopened)
+        assert.equal(reopened.one('input').props.value, '', 'reopen does not reinsert a settled unknown value')
+        assert.equal(reopened.one('input').props.disabled, false)
+        assert.equal(memory.has(savedKey), false)
+        assert.doesNotMatch(renderToStaticMarkup(reopened.tree), /Old receipt/)
+        assert.equal(writes, 3)
+      } finally { reopened.dispose() }
       loseResponse = false
-      button(driver, english ? 'Check result' : '查询结果').props.onClick(); await settle(driver)
-      assert.equal(writes, 3)
+      driver.one('input').props.onChange({ target: { value: '0' } }); driver.render()
+      button(driver, writeLabel).props.onClick(); await settle(driver)
+      assert.equal(writes, 4); assert.notEqual(operation.id, oldId, 'intentional new write gets a fresh ID')
       driver.one('input', p => p.type !== 'checkbox').props.onChange({ target: { value: '0' } }); driver.render()
       const staleButton = button(driver, writeLabel)
       driver.render({ ...props, source: { ...source, group: { ...source.group, slaveId: 9 } } })
       assert.equal(button(driver, writeLabel).props.disabled, true)
-      staleButton.props.onClick(); await settle(driver); assert.equal(writes, 3, 'even a stale handler checks the latest source')
+      staleButton.props.onClick(); await settle(driver); assert.equal(writes, 4, 'even a stale handler checks the latest source')
       button(driver, english ? 'Close' : '关闭').props.onClick(); assert.equal(closed, 1)
     } finally { driver.dispose() }
     const before = writes

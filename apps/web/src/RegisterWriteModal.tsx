@@ -19,6 +19,17 @@ export function RegisterWriteModal({ source, currentValue, english, onClose }: {
   const changed = !registerWriteSourceMatches(source, opening)
   const changedRef = useRef(changed)
   changedRef.current = changed
+  const hasUnknownResult = (result: GuardedWriteResult) => result.state === 'unknown' || result.state === 'reviewed-unknown'
+  function forgetSavedWrite(id: string) {
+    if (sessionStorage.getItem(storageKey) === id) sessionStorage.removeItem(storageKey)
+  }
+  function showResult(result: GuardedWriteResult) {
+    setOperation(result)
+    if (hasUnknownResult(result)) {
+      setValue('')
+      forgetSavedWrite(result.id)
+    }
+  }
   async function loadPending() {
     try {
       const rows = await pendingWritesRequest(opening)
@@ -44,9 +55,15 @@ export function RegisterWriteModal({ source, currentValue, english, onClose }: {
         if (!saved) return
         const result = await writeRequest('/api/register-writes/' + encodeURIComponent(saved))
         if (live.current) {
+          if (hasUnknownResult(result)) {
+            forgetSavedWrite(saved)
+            return
+          }
           const type = result.plan.source.register.dataType
           const restoredValue = type.startsWith('hex') ? '0x' + BigInt(result.plan.value).toString(16) : type.startsWith('bin') ? '0b' + BigInt(result.plan.value).toString(2) : result.plan.value
-          setOperation(result); setValue(restoredValue); setMethod(width > 1 || result.plan.functionCode === 16 ? 'multiple' : 'single')
+          setOperation(result)
+          setValue(restoredValue)
+          setMethod(width > 1 || result.plan.functionCode === 16 ? 'multiple' : 'single')
         }
       } catch (e) { if (live.current) setError((english ? 'Could not restore the previous write. Do not resend until checked: ' : '无法恢复上次写入，请先核实，勿重复发送：') + String(e)) }
       finally { if (live.current) setRestoring(false) }
@@ -61,7 +78,7 @@ export function RegisterWriteModal({ source, currentValue, english, onClose }: {
     finally { lock.current = false; if (live.current) setBusy(false) }
   }
   const write = () => act(async () => {
-    if (restoring || changedRef.current || uncertain || pendingFailed || blockers.length || operation?.state === 'sending' || operation?.state === 'unknown' || !value.trim()) return
+    if (restoring || changedRef.current || uncertain || pendingFailed || blockers.length || operation?.state === 'sending' || !value.trim()) return
     if (operation?.state !== 'prepared') setOperation(null)
     // Retained prepared operations keep their ID; a delayed original request cannot become a second command.
     let prepared: GuardedWriteResult
@@ -76,23 +93,30 @@ export function RegisterWriteModal({ source, currentValue, english, onClose }: {
     if (Date.now() > prepared.plan.expiresAt) throw new Error(text('待处理写入已过期，请取消后重新写入。', 'The pending write expired. Cancel it and write again.'))
     setUncertain(true)
     const result = await writeRequest('/api/register-writes/' + prepared.id + '/execute', { version: 1 }, prepared.plan.timeoutMs * 3 + 15000)
-    if (live.current) { setOperation(result); setUncertain(false); if (result.state === 'not-sent') await loadPending() }
+    if (live.current) {
+      setUncertain(false); showResult(result)
+      if (result.state === 'not-sent') await loadPending()
+    }
   })
   const query = () => act(async () => {
     if (!operation) return
     const result = await writeRequest('/api/register-writes/' + operation.id)
-    if (live.current) { setOperation(result); setUncertain(result.state === 'prepared'); await loadPending() }
+    if (live.current) {
+      setUncertain(result.state === 'prepared'); showResult(result)
+      await loadPending()
+    }
   })
   const cancel = () => act(async () => {
     if (!operation) return
     const result = await writeRequest('/api/register-writes/' + operation.id + '/cancel', { version: 1 })
-    if (live.current) { setOperation(result); setUncertain(result.state === 'sending' || result.state === 'unknown') }
+    if (live.current) {
+      setUncertain(result.state === 'sending'); showResult(result)
+    }
   })
   const plan = operation?.plan, shown = plan?.source ?? opening
   const pending = uncertain || operation?.state === 'sending'
-  const unknown = operation?.state === 'unknown'
-  const disabled = busy || restoring || changed || !value.trim() || pending || unknown || pendingFailed || blockers.length > 0
-  const editable = !busy && !restoring && !pending && !unknown && operation?.state !== 'prepared'
+  const disabled = busy || restoring || changed || !value.trim() || pending || pendingFailed || blockers.length > 0
+  const editable = !busy && !restoring && !pending && operation?.state !== 'prepared'
   const text = (zh: string, en: string) => english ? en : zh
   return <div className="modal-mask"><div ref={dialog} className="modal register-write-modal" role="dialog" aria-modal="true" aria-labelledby={id + '-title'} aria-describedby={id + '-help'} onKeyDown={e => {
     if (e.key === 'Escape' && !busy) { e.stopPropagation(); onClose() }
@@ -122,23 +146,23 @@ export function RegisterWriteModal({ source, currentValue, english, onClose }: {
     {operation?.state !== 'acknowledged' && operation?.message && <p className="write-msg error" role="status">{operation.message}</p>}
     {!busy && pending && <p className="write-msg error" role="status">{text('结果尚未确认，请查询本次写入，勿重复发送。', 'Result not confirmed. Check this write before sending again.')}</p>}
     {error && <p className="write-msg error" role="alert">{error}</p>}
-    {(pendingFailed || blockers.length > 0) && <section className="write-blockers" aria-label={text('未完成写入', 'Unresolved writes')}>
+    {(pendingFailed || blockers.length > 0) && <section className="write-blockers" aria-label={text('通道写入状态', 'Channel write status')}>
       {pendingFailed && <strong>{text('无法检查写入状态', 'Could not check write status')}</strong>}
       {blockers.length > 0 && <details>
-        <summary>{text(`此通道有 ${blockers.length} 条未完成写入`, `Unresolved writes on this channel (${blockers.length})`)}</summary>
+        <summary>{text(`此通道有 ${blockers.length} 条写入正在处理`, `Writes in progress on this channel (${blockers.length})`)}</summary>
         {blockers.map(blocker => <div className="write-blocker" key={blocker.id}>
           <p><strong>{blocker.plan.source.device.name}</strong> · {text('从站', 'Unit')} {blocker.plan.source.group.slaveId}</p>
           <p>{blocker.plan.source.register.alias || '#' + blocker.plan.source.register.id} · 0x{blocker.plan.source.register.startAddress.toString(16).toUpperCase()} · {text('写入请求值', 'Requested value')} {blocker.plan.value}</p>
           <p className="kv">{blocker.message}</p>
         </div>)}
       </details>}
-      <p className="kv">{text('通道状态确认前，暂停发送新写入。', 'New writes are paused while the channel status is unresolved.')}</p>
+      <p className="kv">{text('通道空闲后可提交新写入。', 'New writes can be submitted when the channel is idle.')}</p>
       <button className="btn" type="button" disabled={busy || restoring} onClick={() => void (operation ? query() : act(loadPending))}>{text('重新检查写入状态', 'Check write status again')}</button>
     </section>}
     <div className="modal-actions">
       <button className="btn" type="button" disabled={busy} onClick={onClose}>{text('关闭', 'Close')}</button>
       <button className="btn primary" type="button" disabled={disabled} onClick={() => void write()}>{busy ? text('写入中…', 'Writing…') : text('写入', 'Write')}</button>
-      {!busy && (pending || unknown) && !pendingFailed && blockers.length === 0 && <button className="btn" type="button" onClick={() => void query()}>{text('查询结果', 'Check result')}</button>}
+      {!busy && pending && !pendingFailed && blockers.length === 0 && <button className="btn" type="button" onClick={() => void query()}>{text('查询结果', 'Check result')}</button>}
       {!busy && operation?.state === 'prepared' && <button className="btn" type="button" onClick={() => void cancel()}>{text('取消待处理写入', 'Cancel pending write')}</button>}
     </div>
   </div></div>

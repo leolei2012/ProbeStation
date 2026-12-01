@@ -342,7 +342,7 @@ export function apply(ctx: Context, config: Config): void {
     })
 
     tools.registerTool('get_register_write_result', {
-      title: 'Get register write result', description: '按写入回执id或request_id查询原操作，不发送指令。prepared过期自动记为not-sent；unknown请现场核实，不应自动重发。',
+      title: 'Get register write result', description: '按写入回执id或request_id查询原操作，不发送指令。prepared过期自动记为not-sent；unknown表示处理已结束但结果无法确认，不占用通道，也不应自动重发。',
       annotations: { readOnlyHint: true }, inputSchema: { operation_id: zz.string().uuid() },
     }, async args => {
       try { return { content: [{ type: 'text', text: JSON.stringify(cfg.getRegisterWrite(args.operation_id.toLowerCase())) }] } }
@@ -350,7 +350,7 @@ export function apply(ctx: Context, config: Config): void {
     })
 
     tools.registerTool('list_pending_register_writes', {
-      title: 'List pending register writes', description: '查询设备当前物理通道上的sending/unknown写入，包含同串口其他设备/点位的旧操作、固定来源、值和错误；重启后仍可发现。不发指令，不解除阻塞。',
+      title: 'List pending register writes', description: '查询设备当前物理通道上尚在处理的 sending 写入，包含同通道其他设备或点位的指令。已结束但结果未知的回执用 get_register_write_result 查询。不发送指令。',
       annotations: { readOnlyHint: true }, inputSchema: { device_id: zz.number().int().positive() },
     }, async args => {
       try { return { content: [{ type: 'text', text: JSON.stringify(cfg.listPendingRegisterWrites(args.device_id)) }] } }

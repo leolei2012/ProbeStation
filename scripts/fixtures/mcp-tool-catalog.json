@@ -1,5 +1,5 @@
 {
-  "baseline": "bound OTA and read-only register recovery status",
+  "baseline": "bound OTA and active register-write status",
   "names": [
     "get_register_edit_snapshot",
     "update_register",
@@ -58,5 +58,5 @@
     "ota_status",
     "ota_abort"
   ],
-  "sha256": "58783f32494b463d23b8cc56bc37c37bd027e70010c9551aed6e9aec36442778"
+  "sha256": "2446f814a67b8cdf724ad0acf88ac9d0849b6a1d1dd0679104fbb1253ac78b22"
 }

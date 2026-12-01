@@ -53,11 +53,11 @@ try {
     assert.deepEqual(stored(local.id), before, 'observing uncertainty leaves the record unchanged')
   }
   const waiting = seed()
-  assert.equal(a.claim(waiting.id).claimed, false, 'unknown remains a channel blocker')
-  assert.equal(a.get(waiting.id).state, 'not-sent')
+  assert.equal(a.claim(local.id).claimed, false, 'unknown cannot send again')
+  assert.deepEqual(a.pending(device).operations, [])
+  assert.equal(a.claim(waiting.id).claimed, true, 'unknown does not occupy the channel')
+  a.finish(waiting.id, 'not-sent', 'synthetic fresh claim')
 
-  // Isolate another synthetic channel without creating a real device or emitting bytes.
-  db.prepare("UPDATE register_write_operations SET channel='memory-completed' WHERE id=?").run(local.id)
   const unfinished = seed(); a.claim(unfinished.id)
   scope = 'owner-A-reopened'
   assert.equal(a.get(unfinished.id).state, 'sending')
@@ -68,11 +68,11 @@ try {
 
   db.prepare("UPDATE register_write_operations SET channel='memory-unfinished' WHERE id=?").run(unfinished.id)
   const legacy = seed('reviewed-unknown', 'older-owner')
-  assert.equal(a.get(legacy.id).state, 'unknown', 'legacy human review is not termination proof')
-  assert.equal(a.pending(device).operations.find(row => row.id === legacy.id)?.state, 'unknown', 'legacy blockers must be discoverable')
+  assert.equal(a.get(legacy.id).state, 'unknown')
+  assert.deepEqual(a.pending(device).operations, [], 'legacy receipts are excluded from the pending list')
   assert.equal(stored(legacy.id)!.state, 'reviewed-unknown', 'read projection preserves the original record')
-  const behindLegacy = seed(); assert.equal(a.claim(behindLegacy.id).claimed, false)
-  db.prepare("UPDATE register_write_operations SET channel='memory-legacy' WHERE id=?").run(legacy.id)
+  const behindLegacy = seed(); assert.equal(a.claim(behindLegacy.id).claimed, true)
+  a.finish(behindLegacy.id, 'not-sent', 'synthetic fresh claim')
   const failed = seed(); a.claim(failed.id)
   a.send(failed, () => memoryAccepts++)
   db.exec("CREATE TRIGGER reject_completion BEFORE UPDATE ON register_write_operations BEGIN SELECT RAISE(ABORT,'synthetic journal failure'); END")
@@ -80,5 +80,5 @@ try {
   assert.equal(stored(failed.id)!.state, 'sending', 'failed journaling retains the durable blocker')
   refused(() => a.send(failed, () => assert.fail('journal failure cannot repeat acceptance')))
   assert.equal(memoryAccepts, 2)
-  console.log('REGISTER WRITE OWNERSHIP OK: pure in-memory states, foreign reads/completion, copied scope, one-use acceptance, local/foreign/reopened uncertainty refusal, persistent blockers and journal failure; no wire, endpoint, process or file')
+  console.log('REGISTER WRITE OWNERSHIP OK: in-memory reads, owner-only completion, one-use acceptance, active-send exclusion and terminal receipts')
 } finally { db.close() }

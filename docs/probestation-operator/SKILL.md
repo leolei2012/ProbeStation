@@ -93,13 +93,13 @@ npm run start
 
 MCP `write_register` 现在走来源绑定发送链路，支持主站保持寄存器 FC06/FC16；缺少新后台能力时返回 DEVICE_WRITE_BLOCKED。`ota_upgrade` 及无条件 REST 写值/从站内存/升级启动入口仍禁用。MCP value_mode 默认 physical 会反算 factor/offset，明确传 raw 才直接编码原始值；GUI/新 REST 的 value 始终为原始值。单字可选 single 或 multiple，多字只用 multiple。检查回执 state，acknowledged 仅表示协议确认，不证明设备实际动作；unknown 请查询原 ID 并核实，不盲目重复写入。
 
-#### 通道未完成写入的恢复
+#### 通道写入状态
 
-收到 REGISTER_WRITE_BLOCKED 时，用 `list_pending_register_writes {device_id}` 找出当前物理通道上的旧操作，返回原设备、从站、地址、值、状态和错误。同串口其他设备/点位的记录也会阻塞；不能因为不是当前 register_id 就忽略。该查询不发指令，重启后也能发现原记录，不依赖浏览器保存的 ID。
+收到 REGISTER_WRITE_BLOCKED 时，用 `list_pending_register_writes {device_id}` 查询同一物理通道上仍处于 `sending` 的操作，包含同串口其他设备和点位的写入。GUI 在写入窗口显示相同信息，明细默认折叠。REST 可用 GET `/api/registers/:id/write/pending`，请求头为 `x-probestation-write:1`。查询不会发送指令。
 
-向用户展示实际旧指令及不确定性。写入窗口的明细默认折叠，可重新检查状态。旧的人工解除入口已经移除。现场确认、当前读数、重启和本进程空闲只能辅助排查，仍需查明原写入结果。旧版 `reviewed-unknown` 继续按待确认记录显示。
+超时、无有效回执和旧版 `reviewed-unknown` 记录已结束处理，按原 ID 查询结果为 `unknown`。这些历史回执不占通道，也不会自动重发。重用原请求 ID 只返回原回执。用户明确提交的新指令用新的请求 ID。
 
-GUI 打开当前写入窗口即可查看同通道记录。REST 查询使用 GET `/api/registers/:id/write/pending`，请求头为 `x-probestation-write:1`。完整匹配的 Modbus 异常码 01 回执自动记为 `rejected`，表示设备拒绝本次功能码。旧版误记成 `unknown` 的同类回执在启动时自动修正并保留历史。超时、错误帧和其他结果未知的记录仍保持阻止。详见[发送所有权与解除限制](../develop/215-发送所有权与人工解除失败关闭.md)。
+完整匹配的 Modbus 异常码 01 回执自动记为 `rejected`，表示设备拒绝本次功能码。旧版误记成 `unknown` 的同类回执在启动时自动修正并保留历史。
 
 ### 点位表和告警
 
