@@ -22,7 +22,6 @@ try {
       calls.push({ path, body })
       if (path.endsWith('/prepare')) { assert.deepEqual(body.source, source); operation = makeOperation(body.value); operation.plan.functionCode = body.method === 'multiple' ? 16 : 6; return operation }
       if (path.endsWith('/execute')) { writes++; assert.deepEqual(body, { version: 1 }); if (loseResponse) { operation.state = 'unknown'; throw Error('synthetic lost response') }; operation.state = 'acknowledged'; operation.message = 'Matching Modbus receipt'; return operation }
-      if (path.endsWith('/review-unknown')) { assert.deepEqual(body, { confirmedOnSite: true }); operation.state = 'reviewed-unknown'; return operation }
       assert.equal(body, undefined, 'result lookup is read-only'); return operation
     }
     const props = { source, english, currentValue: '0', onClose() { closed++ } }
@@ -58,10 +57,13 @@ try {
       button(driver, english ? 'Check result' : '查询结果').props.onClick(); await settle(driver)
       assert.equal(calls.length, checks + 1); assert.equal(writes, 3)
       assert.equal(button(driver, writeLabel).props.disabled, true)
-      assert.equal(button(driver, english ? 'Record review' : '记录现场核实').props.disabled, true)
-      driver.one('input', p => p.type === 'checkbox').props.onChange({ target: { checked: true } }); driver.render()
-      button(driver, english ? 'Record review' : '记录现场核实').props.onClick(); await settle(driver)
-      assert.equal(writes, 3); loseResponse = false
+      const unresolved = renderToStaticMarkup(driver.tree)
+      assert.doesNotMatch(unresolved, /type="checkbox"|Record review|记录现场核实|解除阻塞/)
+      operation.state = 'acknowledged'
+      operation.message = 'Matching Modbus receipt'
+      loseResponse = false
+      button(driver, english ? 'Check result' : '查询结果').props.onClick(); await settle(driver)
+      assert.equal(writes, 3)
       driver.one('input', p => p.type !== 'checkbox').props.onChange({ target: { value: '0' } }); driver.render()
       const staleButton = button(driver, writeLabel)
       driver.render({ ...props, source: { ...source, group: { ...source.group, slaveId: 9 } } })

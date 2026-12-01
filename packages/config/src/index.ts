@@ -97,7 +97,6 @@ export class ConfigStore {
   cancelPreparedRegisterWrite(id: string) { return this.registerWrites.cancelPrepared(id) }
   acceptRegisterWrite(plan: GuardedWritePlan, send: () => void) { return this.registerWrites.send(plan, send) }
   finishRegisterWrite(id: string, state: RegisterWriteOutcomeState, message: string) { return this.registerWrites.finish(id, state, message) }
-  reviewUnknownRegisterWrite(id: string) { return this.registerWrites.reviewUnknown(id) }
   private restoring = false
   private logCleanupScope = randomUUID()
   private logCleanupBlocked = false

@@ -15,10 +15,10 @@ import { executeBoundWrite, type BoundWire } from '../packages/modbus/src/bound-
 import { registerWidth } from '../packages/core/src/codec.ts'
 import { pendingWritesRequest, writeRequest } from '../apps/web/src/register-write-client.ts'
 import { hookDriver } from './fixtures/component-hook-driver.ts'
+import { renderToStaticMarkup } from 'react-dom/server'
 
 // Actual UI request helper, Fastify, SQLite and MCP SDK. Every wire is injected; no real sockets/devices.
 const ctx = new Context(), app = Fastify(), frames: Buffer[] = [], peers: Array<{ client: Client; sdk: McpServer }> = []
-const runningIds = new Set<string>()
 let echo = true
 const wire = (_plan: GuardedWritePlan): BoundWire => {
   const events = new EventEmitter(); let ready = false
@@ -28,7 +28,6 @@ const wire = (_plan: GuardedWritePlan): BoundWire => {
   } }
 }
 const sender = { canWriteBoundRegisters: () => true, write: async () => { assert.fail('legacy writer must never run') },
-  isBoundRegisterWriteRunning: (id: string) => runningIds.has(id),
   writeBoundRegisters(plan: GuardedWritePlan, accept: (send: () => void) => void) { return executeBoundWrite(plan, accept, () => true, wire) } }
 class InertHttp extends EventEmitter { listening = false; listen(_port: number, _host: string, callback: () => void) { this.listening = true; queueMicrotask(() => { this.emit('listening'); callback() }); return this }; close(callback: () => void) { this.listening = false; queueMicrotask(() => { this.emit('close'); callback() }); return this } }
 const storage = new Map<string, string>(), originalStorage = Object.getOwnPropertyDescriptor(globalThis, 'sessionStorage')
@@ -113,12 +112,7 @@ try {
   const blocked = await secondClient.callTool({ name: 'write_register', arguments: { ...args, request_id: randomUUID() } })
   assert.equal(body(blocked).code, 'REGISTER_WRITE_BLOCKED'); assert.equal(body(blocked).pending.operations[0].id, unknownArgs.request_id)
   assert.equal(frames.length, before)
-  const reviewArgs = { device_id: d.id, operation_id: unknownArgs.request_id, confirmed_on_site: true }
-  assert.equal((await client.callTool({ name: 'review_register_write_result', arguments: { ...reviewArgs, confirmed_on_site: false } })).isError, true)
-  runningIds.add(unknownArgs.request_id)
-  assert.equal((await client.callTool({ name: 'review_register_write_result', arguments: reviewArgs })).isError, true)
-  await assert.rejects(request(`/api/register-writes/${unknownArgs.request_id}/review-unknown`, { confirmedOnSite: true }), /仍在执行/)
-  runningIds.delete(unknownArgs.request_id)
+  assert(!((await client.listTools()).tools.some(tool => tool.name === 'review_register_write_result')))
   storage.clear(); echo = true
   const recovery = hookDriver('RegisterWriteModal.tsx', 'RegisterWriteModal', { registerWidth, registerWriteSourceMatches, writeRequest: request, pendingWritesRequest: (source: any) => pendingWritesRequest(source, fetcher) },
     { source: registerWriteSource(cfg.getObject(d.id), cfg.getGroup(g.id), cfg.getRegister(wide.id)), currentValue: '0', english: false, onClose() {} })
@@ -127,12 +121,13 @@ try {
     await flush()
     recovery.one('input', p => p.type !== 'checkbox').props.onChange({ target: { value: '65538' } }); recovery.render()
     assert.equal(recovery.one('button', p => p.children === '写入').props.disabled, true)
-    assert.equal(recovery.one('button', p => p.children === '已核实，解除阻塞').props.disabled, true)
-    recovery.one('input', p => p.type === 'checkbox').props.onChange({ target: { checked: true } }); recovery.render()
-    recovery.one('button', p => p.children === '已核实，解除阻塞').props.onClick(); await flush()
-    assert.equal(frames.length, before, 'review cannot send/replay a command')
+    const markup = renderToStaticMarkup(recovery.tree)
+    assert.match(markup, /<details><summary>此通道有 1 条未完成写入<\/summary>/)
+    assert.doesNotMatch(markup, /解除阻塞|type="checkbox"/)
+    recovery.one('button', p => p.children === '重新检查写入状态').props.onClick(); await flush()
+    assert.equal(frames.length, before, 'refresh cannot send/replay a command')
     assert.equal(cfg.getRegisterWrite(unknownArgs.request_id).state, 'unknown')
-    assert.equal(cfg.getRegisterWrite(beforeReview.id).state, 'prepared', 'refused review does not silently modify another plan')
+    assert.equal(cfg.getRegisterWrite(beforeReview.id).state, 'prepared', 'refresh does not modify another plan')
     assert.equal(cfg.claimRegisterWrite(beforeReview.id).claimed, false, 'the unresolved channel still refuses an older prepared command')
     assert.equal(recovery.one('input', p => p.type !== 'checkbox').props.value, '65538', 'recovery preserves the new point/value draft')
     assert.equal(recovery.one('button', p => p.children === '写入').props.disabled, true)
@@ -140,11 +135,9 @@ try {
     assert.equal(frames.length, before, 'even a directly invoked disabled handler cannot send through an unresolved blocker')
   } finally { recovery.dispose() }
   echo = false
-  const rejectedReview = await secondClient.callTool({ name: 'review_register_write_result', arguments: reviewArgs })
-  assert.equal(rejectedReview.isError, true); assert.equal(body(rejectedReview).code, 'REGISTER_WRITE_OWNER_UNVERIFIED')
   assert.equal(body(await client.callTool({ name: 'list_pending_register_writes', arguments: { device_id: d.id } })).operations.length, 1)
-  assert.equal(frames.length, before, 'MCP review never sends or replays')
-  console.log('WRITE RECOVERY OK: memory/mock routes, pending discovery, review refusal without sender termination proof, retained blockers/draft and disabled-handler refusal; no physical I/O')
+  assert.equal(frames.length, before, 'MCP status lookup never sends or replays')
+  console.log('WRITE RECOVERY OK: collapsed pending status, obsolete review removed, retained blockers/draft and disabled-handler refusal; no physical I/O')
 } finally {
   for (const { client, sdk } of peers) { await client.close(); await sdk.close() }
   await app.close(); await ctx.fiber.dispose()

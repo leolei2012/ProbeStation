@@ -356,17 +356,6 @@ export function apply(ctx: Context, config: Config): void {
       try { return { content: [{ type: 'text', text: JSON.stringify(cfg.listPendingRegisterWrites(args.device_id)) }] } }
       catch (error: any) { return { isError: true, content: [{ type: 'text', text: JSON.stringify({ error: error.message, status: error.statusCode }) }] } }
     })
-    tools.registerTool('review_register_write_result', {
-      title: 'Review unknown register write', description: '保留旧调用格式。匹配的 Modbus 异常码 01 会自动记为 rejected；旧版误记为 unknown 的同类回执随服务启动自动修正。其余未知结果不能通过人工核实放行。此工具不会发送指令。',
-      inputSchema: { device_id: zz.number().int().positive(), operation_id: zz.string().uuid(), confirmed_on_site: zz.literal(true) },
-    }, async args => {
-      try {
-        const id = args.operation_id.toLowerCase(), pending = cfg.listPendingRegisterWrites(args.device_id)
-        if (!pending.operations.some((row: { id: string }) => row.id === id)) throw Object.assign(new Error('原操作不在该设备当前通道的未完成列表中，请重新查询。'), { statusCode: 409 })
-        if (poller.isBoundRegisterWriteRunning?.(id)) throw Object.assign(new Error('原写入仍在执行，不能解除。'), { statusCode: 409 })
-        return { content: [{ type: 'text', text: JSON.stringify(cfg.reviewUnknownRegisterWrite(id)) }] }
-      } catch (error: any) { return { isError: true, content: [{ type: 'text', text: JSON.stringify({ error: error.message, status: error.statusCode, code: error.code }) }] } }
-    })
 
     tools.registerTool('export_history', {
       title: 'Export history', description: '导出设备指定时间范围的历史，格式 CSV/XLSX，返回文件名和 base64；可选择 register_ids（必须属于设备），tz_offset_min 是展示时区相对 UTC 的分钟数，例如中国 +480。时间必须带时区。',

@@ -11,9 +11,8 @@ export function RegisterWriteModal({ source, currentValue, english, onClose }: {
   const width = registerWidth(opening.register.dataType)
   const [method, setMethod] = useState<'single' | 'multiple'>(() => width > 1 ? 'multiple' : 'single')
   const [busy, setBusy] = useState(false), [error, setError] = useState(''), [uncertain, setUncertain] = useState(false)
-  const [restoring, setRestoring] = useState(true), [reviewed, setReviewed] = useState(false)
+  const [restoring, setRestoring] = useState(true)
   const [blockers, setBlockers] = useState<GuardedWriteResult[]>([]), [pendingFailed, setPendingFailed] = useState(false)
-  const [checkedBlockers, setCheckedBlockers] = useState<Record<string, boolean>>({})
   const lock = useRef(false), live = useRef(true), id = useId()
   const dialog = useRef<HTMLDivElement>(null)
   const storageKey = 'ps-register-write:' + JSON.stringify([opening.device.id, opening.device.transport, opening.device.ip, opening.device.port, opening.device.serialPath, opening.group.id, opening.register.id])
@@ -76,7 +75,6 @@ export function RegisterWriteModal({ source, currentValue, english, onClose }: {
     if (changedRef.current) throw new Error(text('配置已变化，本次未发送，请重新打开窗口。', 'Configuration changed. Nothing sent; reopen the dialog.'))
     if (Date.now() > prepared.plan.expiresAt) throw new Error(text('待处理写入已过期，请取消后重新写入。', 'The pending write expired. Cancel it and write again.'))
     setUncertain(true)
-    setReviewed(false)
     const result = await writeRequest('/api/register-writes/' + prepared.id + '/execute', { version: 1 }, prepared.plan.timeoutMs * 3 + 15000)
     if (live.current) { setOperation(result); setUncertain(false); if (result.state === 'not-sent') await loadPending() }
   })
@@ -111,7 +109,7 @@ export function RegisterWriteModal({ source, currentValue, english, onClose }: {
     <p className="kv">{text('从站', 'Unit')} {shown.group.slaveId} · {shown.register.alias || '#' + shown.register.id} · 0x{shown.register.startAddress.toString(16).toUpperCase()} ({shown.register.startAddress}) · {shown.register.dataType}</p>
     <p id={id + '-help'} className="kv">{text('输入原始值，点击写入。', 'Enter a raw value and click Write.')}</p>
     <label htmlFor={id + '-value'}>{text('原始写入值', 'Raw write value')}</label>
-    <input id={id + '-value'} value={value} autoFocus disabled={!editable} onChange={e => { setValue(e.target.value); setOperation(null); setError(''); setReviewed(false) }} onKeyDown={e => { if (e.key === 'Enter' && !e.nativeEvent.isComposing && !disabled) { e.preventDefault(); void write() } }} aria-describedby={id + '-help'} placeholder={shown.register.dataType.startsWith('hex') ? '0x0001' : text('输入数值', 'Enter a value')} />
+    <input id={id + '-value'} value={value} autoFocus disabled={!editable} onChange={e => { setValue(e.target.value); setOperation(null); setError('') }} onKeyDown={e => { if (e.key === 'Enter' && !e.nativeEvent.isComposing && !disabled) { e.preventDefault(); void write() } }} aria-describedby={id + '-help'} placeholder={shown.register.dataType.startsWith('hex') ? '0x0001' : text('输入数值', 'Enter a value')} />
     <label htmlFor={id + '-method'}>{text('写入方式', 'Write function')}</label>
     <select id={id + '-method'} value={method} disabled={!editable} onChange={e => { setMethod(e.target.value as 'single' | 'multiple'); setOperation(null); setError('') }}>
       <option value="single" disabled={width > 1}>{text('FC06 · 写单个寄存器', 'FC06 · Write single register')}</option>
@@ -125,29 +123,22 @@ export function RegisterWriteModal({ source, currentValue, english, onClose }: {
     {!busy && pending && <p className="write-msg error" role="status">{text('结果尚未确认，请查询本次写入，勿重复发送。', 'Result not confirmed. Check this write before sending again.')}</p>}
     {error && <p className="write-msg error" role="alert">{error}</p>}
     {(pendingFailed || blockers.length > 0) && <section className="write-blockers" aria-label={text('未完成写入', 'Unresolved writes')}>
-      <strong>{pendingFailed ? text('无法检查写入状态', 'Could not check write status') : text('此通道有未完成写入', 'This channel has unresolved writes')}</strong>
-      {blockers.map(blocker => <div className="write-blocker" key={blocker.id}>
-        <p><strong>{blocker.plan.source.device.name}</strong> · {text('从站', 'Unit')} {blocker.plan.source.group.slaveId}</p>
-        <p>{blocker.plan.source.register.alias || '#' + blocker.plan.source.register.id} · 0x{blocker.plan.source.register.startAddress.toString(16).toUpperCase()} · {text('上次写入值', 'Previous write value')} {blocker.plan.value}</p>
-        <p className="kv">{blocker.message}</p>
-        {blocker.state === 'sending' ? <p role="status">{text('原操作仍在执行，请等待结束后查询。', 'The original write is running. Wait and check again.')}</p> : blocker.id !== operation?.id && <>
-          <label className="write-review"><input type="checkbox" checked={!!checkedBlockers[blocker.id]} disabled={busy} onChange={e => setCheckedBlockers(current => ({ ...current, [blocker.id]: e.target.checked }))} />{text('我已核实这次写入对应的设备状态', 'I checked the device state for this write')}</label>
-          <button className="btn" type="button" disabled={busy || !checkedBlockers[blocker.id]} onClick={() => void act(async () => {
-            await writeRequest('/api/register-writes/' + blocker.id + '/review-unknown', { confirmedOnSite: true })
-            if (!live.current) return
-            setCheckedBlockers(current => ({ ...current, [blocker.id]: false })); await loadPending()
-          })}>{text('已核实，解除阻塞', 'Confirm review and unblock')}</button>
-        </>}
-      </div>)}
-      <p className="kv">{text('解除只记录核实结果，不重发旧指令；之后可点击写入提交新值。', 'Unblocking records the review without replaying the old command. Click Write to send a new value afterwards.')}</p>
-      <button className="btn" type="button" disabled={busy || restoring} onClick={() => void act(loadPending)}>{text('重新检查写入状态', 'Check write status again')}</button>
+      {pendingFailed && <strong>{text('无法检查写入状态', 'Could not check write status')}</strong>}
+      {blockers.length > 0 && <details>
+        <summary>{text(`此通道有 ${blockers.length} 条未完成写入`, `Unresolved writes on this channel (${blockers.length})`)}</summary>
+        {blockers.map(blocker => <div className="write-blocker" key={blocker.id}>
+          <p><strong>{blocker.plan.source.device.name}</strong> · {text('从站', 'Unit')} {blocker.plan.source.group.slaveId}</p>
+          <p>{blocker.plan.source.register.alias || '#' + blocker.plan.source.register.id} · 0x{blocker.plan.source.register.startAddress.toString(16).toUpperCase()} · {text('写入请求值', 'Requested value')} {blocker.plan.value}</p>
+          <p className="kv">{blocker.message}</p>
+        </div>)}
+      </details>}
+      <p className="kv">{text('通道状态确认前，暂停发送新写入。', 'New writes are paused while the channel status is unresolved.')}</p>
+      <button className="btn" type="button" disabled={busy || restoring} onClick={() => void (operation ? query() : act(loadPending))}>{text('重新检查写入状态', 'Check write status again')}</button>
     </section>}
-    {unknown && <label className="write-review"><input type="checkbox" checked={reviewed} disabled={busy} onChange={e => setReviewed(e.target.checked)} />{text('我已现场核实原操作，不要求重发；允许重新准备新的指令。', 'I checked the device on site. Do not replay this operation; allow a new plan.')}</label>}
     <div className="modal-actions">
       <button className="btn" type="button" disabled={busy} onClick={onClose}>{text('关闭', 'Close')}</button>
       <button className="btn primary" type="button" disabled={disabled} onClick={() => void write()}>{busy ? text('写入中…', 'Writing…') : text('写入', 'Write')}</button>
-      {!busy && (pending || unknown) && <button className="btn" type="button" onClick={() => void query()}>{text('查询结果', 'Check result')}</button>}
-      {unknown && <button className="btn" type="button" disabled={busy || !reviewed} onClick={() => void act(async () => { const result = await writeRequest('/api/register-writes/' + operation!.id + '/review-unknown', { confirmedOnSite: true }); if (live.current) { setOperation(result); setUncertain(false); await loadPending() } })}>{text('记录现场核实', 'Record review')}</button>}
+      {!busy && (pending || unknown) && !pendingFailed && blockers.length === 0 && <button className="btn" type="button" onClick={() => void query()}>{text('查询结果', 'Check result')}</button>}
       {!busy && operation?.state === 'prepared' && <button className="btn" type="button" onClick={() => void cancel()}>{text('取消待处理写入', 'Cancel pending write')}</button>}
     </div>
   </div></div>

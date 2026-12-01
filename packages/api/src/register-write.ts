@@ -8,10 +8,9 @@ import type { BoundWriteOutcome } from '../../modbus/src/bound-write.ts'
 interface WriteTarget {
   write(objectId: number, address: number, words: number[], method: 'single' | 'multiple', slaveId: number, area: ModbusArea): Promise<void>
   canWriteBoundRegisters?(): boolean
-  isBoundRegisterWriteRunning?(id: string): boolean
   writeBoundRegisters?(plan: GuardedWritePlan, accept: (send: () => void) => void): Promise<BoundWriteOutcome>
 }
-type WriteConfig = Pick<ConfigStore, 'getRegister' | 'getGroup' | 'log'> & Partial<Pick<ConfigStore, 'pendingRegisterWritesForPoint' | 'prepareRegisterWrite' | 'claimRegisterWrite' | 'getRegisterWrite' | 'acceptRegisterWrite' | 'finishRegisterWrite' | 'reviewUnknownRegisterWrite' | 'cancelPreparedRegisterWrite'>>
+type WriteConfig = Pick<ConfigStore, 'getRegister' | 'getGroup' | 'log'> & Partial<Pick<ConfigStore, 'pendingRegisterWritesForPoint' | 'prepareRegisterWrite' | 'claimRegisterWrite' | 'getRegisterWrite' | 'acceptRegisterWrite' | 'finishRegisterWrite' | 'cancelPreparedRegisterWrite'>>
 /** Legacy writes stay closed; only the versioned prepare/execute protocol can submit a bound command. */
 export function registerRegisterWrite(app: FastifyInstance, _cfg: WriteConfig, _poller: WriteTarget) {
   app.post('/api/registers/:id/write', async (_req, reply) => reply.code(503).header('Cache-Control', 'no-store').send(deviceWriteRefusal()))
@@ -55,10 +54,5 @@ export function registerRegisterWrite(app: FastifyInstance, _cfg: WriteConfig, _
       // If journaling itself fails, the durable 'sending' state remains unresolved; no retry.
       return _cfg.finishRegisterWrite!(operation.id, entered ? 'unknown' : 'not-sent', String(error) + (entered ? '；写入可能已执行，不重发。' : '；未发送。'))
     }
-  })
-  app.post<{ Params: { id: string } }>('/api/register-writes/:id/review-unknown', options, async req => {
-    if ((req.body as any)?.confirmedOnSite !== true || Object.keys(req.body as object).length !== 1) throw Object.assign(new Error('请先现场核实原操作结果。'), { statusCode: 400 })
-    if (_poller.isBoundRegisterWriteRunning?.(req.params.id)) throw Object.assign(new Error('原写入仍在执行，请等待结束后查询，不能解除正在发送的操作。'), { statusCode: 409 })
-    return _cfg.reviewUnknownRegisterWrite!(req.params.id)
   })
 }

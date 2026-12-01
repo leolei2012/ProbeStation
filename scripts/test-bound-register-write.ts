@@ -120,7 +120,7 @@ try {
   assert.equal((await execute(lost.id)).json().state, 'unknown'); assert.equal(frames.length, afterLost)
   assert.equal((await app.inject({ method: 'POST', url: `/api/registers/${r.id}/write/prepare`, headers, payload: { version: 1, value: '65538', source: source() } })).statusCode, 409)
   const review = await app.inject({ method: 'POST', url: `/api/register-writes/${lost.id}/review-unknown`, headers, payload: { confirmedOnSite: true } })
-  assert.equal(review.statusCode, 409); assert.equal(review.json().code, 'REGISTER_WRITE_OWNER_UNVERIFIED')
+  assert.equal(review.statusCode, 404, 'obsolete manual review API is removed')
   assert.equal(cfg.getRegisterWrite(lost.id).state, 'unknown'); assert.equal(frames.length, afterLost)
   echo = true
   cfg.updateObject(d.id, { transport: 'rtu', serialPath: 'COM77', baudRate: 9600 })
@@ -182,7 +182,6 @@ try {
   assert.equal(memory.listPendingRegisterWrites(d.id).operations[0].id, pending.id, 'a fresh client can discover prior-process blockers without knowing their IDs')
   assert.equal(memory.claimRegisterWrite(pending.id).claimed, false)
   assert.throws(() => memory.prepareRegisterWrite(r.id, 0, getSource()), /结果未知/)
-  assert.throws(() => memory.reviewUnknownRegisterWrite(pending.id), /保持阻止/)
   assert.throws(() => memory.finishRegisterWrite(pending.id, 'not-sent', 'not the owner'), /发送所有权/)
   assert.equal(memory.claimRegisterWrite(beforeReopen.id).operation.state, 'not-sent')
   console.log('BOUND GENERATION OK: persisted SQLite triggers, external-writer ABA, synchronous send exclusion, reopen invalidation and restart unknown outcomes')

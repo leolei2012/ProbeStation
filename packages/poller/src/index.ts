@@ -38,21 +38,19 @@ export const Config: z<Config> = z.object({
 class PollingEngine {
   private boundWrites = new Map<string, Promise<unknown>>()
   private boundEpoch = new Map<string, symbol>()
-  private boundOperationIds = new Set<string>()
-  isBoundRegisterWriteRunning(id: string) { return this.boundOperationIds.has(id) }
   private boundChannel(obj: any): string { return obj.transport === 'rtu' ? 'rtu:' + String(obj.serialPath).toLowerCase().replace(/^\\\\\.\\/, '') : `tcp:${String(obj.ip).toLowerCase()}:${obj.port}` }
   canWriteBoundRegisters() { return !this.closing && typeof this.ctx.modbus.executeBoundWrite === 'function' }
   writeBoundRegisters(plan: GuardedWritePlan, accept: (send: () => void) => void): Promise<BoundWriteOutcome> {
     if (!this.canWriteBoundRegisters()) return Promise.resolve({ state: 'not-sent', message: '写入通道不可用，未发送。' })
     let accepted = false
-    return this.useBoundChannel<BoundWriteOutcome>(plan.id, plan.channel, plan.source.device, plan.timeoutMs, valid =>
+    return this.useBoundChannel<BoundWriteOutcome>(plan.channel, plan.source.device, plan.timeoutMs, valid =>
       this.ctx.modbus.executeBoundWrite(plan, (send: () => void) => accept(() => { accepted = true; send() }), valid)
     ).catch(error => ({ state: accepted ? 'unknown' : 'not-sent', message: (accepted ? '通道异常，无法确认写入结果：' : '发送前通道处理失败，本次未发送：') + String(error) }))
   }
   useBoundOtaChannel(plan: BoundOtaPlan, exchange: (valid: () => boolean) => Promise<void>) {
-    return this.useBoundChannel(plan.id, plan.channel, plan.device, Math.max(100, Math.min(60000, plan.device.timeoutMs || 3000)), exchange)
+    return this.useBoundChannel(plan.channel, plan.device, Math.max(100, Math.min(60000, plan.device.timeoutMs || 3000)), exchange)
   }
-  private useBoundChannel<T>(id: string, channel: string, device: GuardedWritePlan['source']['device'], timeoutMs: number, action: (valid: () => boolean) => Promise<T>): Promise<T> {
+  private useBoundChannel<T>(channel: string, device: GuardedWritePlan['source']['device'], timeoutMs: number, action: (valid: () => boolean) => Promise<T>): Promise<T> {
     if (this.closing || this.boundWrites.has(channel)) return Promise.reject(new Error('通道不可用或正在执行其他操作。'))
     const lifecycle = this.lifecycle, epoch = Symbol(); this.boundEpoch.set(channel, epoch)
     const valid = () => !this.closing && lifecycle === this.lifecycle && this.boundEpoch.get(channel) === epoch
@@ -84,10 +82,10 @@ class PollingEngine {
           return await action(valid)
         }
         return device.transport === 'rtu' ? await this.enqueueRtu(device.serialPath!, execute) : await execute()
-      } finally { for (const key of keys) this.writeLocks.delete(key); this.boundWrites.delete(channel); this.boundOperationIds.delete(id); if (this.running) this.schedule() }
+      } finally { for (const key of keys) this.writeLocks.delete(key); this.boundWrites.delete(channel); if (this.running) this.schedule() }
     }
     // Begin after publishing ownership; even a synchronous failure cannot delete a newer operation.
-    const task = Promise.resolve().then(run); this.boundWrites.set(channel, task); this.boundOperationIds.add(id)
+    const task = Promise.resolve().then(run); this.boundWrites.set(channel, task)
     return task
   }
   private readonly diagnosticsCleanup = new DiagnosticsCleanup(id => {

@@ -268,9 +268,4 @@ export class RegisterWrites {
       return this.row(db, id)
     })
   }
-  reviewUnknown(id: string) {
-    const operation = this.get(id)
-    if (operation.state !== 'unknown') throw writeConflict('只能核实结果未知的操作；发送中记录保持阻止。')
-    throw this.ownershipConflict('该操作仍缺少明确的设备拒绝回执，通道继续保留阻止。')
-  }
 }

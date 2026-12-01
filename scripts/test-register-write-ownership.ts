@@ -49,8 +49,8 @@ try {
   assert.equal(a.finish(local.id, 'unknown', 'synthetic uncertainty').state, 'unknown')
   for (const connection of [a, b, clone]) {
     const before = stored(local.id)
-    refused(() => connection.reviewUnknown(local.id))
-    assert.deepEqual(stored(local.id), before, 'human confirmation is not sender quiescence proof')
+    assert.equal(connection.get(local.id).state, 'unknown')
+    assert.deepEqual(stored(local.id), before, 'observing uncertainty leaves the record unchanged')
   }
   const waiting = seed()
   assert.equal(a.claim(waiting.id).claimed, false, 'unknown remains a channel blocker')
@@ -63,7 +63,6 @@ try {
   assert.equal(a.get(unfinished.id).state, 'sending')
   refused(() => a.finish(unfinished.id, 'not-sent', 'reopen is not a stop proof'))
   refused(() => a.send(unfinished, () => assert.fail('reopened lifetime cannot accept')))
-  assert.throws(() => a.reviewUnknown(unfinished.id), /发送中记录保持阻止/)
   assert.equal(stored(unfinished.id)!.state, 'sending')
   const blocked = seed(); assert.equal(a.claim(blocked.id).claimed, false)
 
@@ -72,7 +71,6 @@ try {
   assert.equal(a.get(legacy.id).state, 'unknown', 'legacy human review is not termination proof')
   assert.equal(a.pending(device).operations.find(row => row.id === legacy.id)?.state, 'unknown', 'legacy blockers must be discoverable')
   assert.equal(stored(legacy.id)!.state, 'reviewed-unknown', 'read projection preserves the original record')
-  refused(() => a.reviewUnknown(legacy.id))
   const behindLegacy = seed(); assert.equal(a.claim(behindLegacy.id).claimed, false)
   db.prepare("UPDATE register_write_operations SET channel='memory-legacy' WHERE id=?").run(legacy.id)
   const failed = seed(); a.claim(failed.id)
