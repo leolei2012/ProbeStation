@@ -52,7 +52,7 @@ try {
   if (process.argv.includes('--update-catalog')) {
     expectedCatalog.names = listed.tools.map(tool => tool.name)
     expectedCatalog.sha256 = createHash('sha256').update(JSON.stringify(canonical(listed.tools))).digest('hex')
-    expectedCatalog.baseline = 'fixed-channel OTA adds ota_upgrade_bound'
+    expectedCatalog.baseline = 'bound OTA and register exception 01 review'
     writeFileSync(new URL('./fixtures/mcp-tool-catalog.json', import.meta.url), JSON.stringify(expectedCatalog, null, 2) + '\n')
   }
   assert.deepEqual(listed.tools.map(tool => tool.name), expectedCatalog.names)

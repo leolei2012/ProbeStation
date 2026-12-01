@@ -333,7 +333,7 @@ export function apply(ctx: Context, config: Config): void {
     }, async (args) => {
       try {
         const result = await mcpWriteRegister(cfg, poller, args) as { error?: string; state?: string }
-        return { content: [{ type: 'text', text: JSON.stringify(result) }], ...((result.error || result.state === 'not-sent' || result.state === 'unknown') ? { isError: true } : {}) }
+        return { content: [{ type: 'text', text: JSON.stringify(result) }], ...((result.error || result.state === 'not-sent' || result.state === 'rejected' || result.state === 'unknown') ? { isError: true } : {}) }
       } catch (error: any) {
         let pending
         if (error.code === 'REGISTER_WRITE_BLOCKED') try { pending = cfg.listPendingRegisterWrites(args.device_id) } catch { /* Preserve original refusal if metadata is unavailable. */ }
@@ -357,7 +357,7 @@ export function apply(ctx: Context, config: Config): void {
       catch (error: any) { return { isError: true, content: [{ type: 'text', text: JSON.stringify({ error: error.message, status: error.statusCode }) }] } }
     })
     tools.registerTool('review_register_write_result', {
-      title: 'Review unknown register write', description: '保留旧调用格式，但当前版本不能证明原发送者已停止且不会继续发送，因此人工核实也拒绝解除通道阻止，不发送或重发任何指令。先list_pending_register_writes只读核对原记录；当前读数、超时、重启或本进程空闲都不是停止证明。不得删除记录、更换配置库或自动重试来绕过。',
+      title: 'Review unknown register write', description: '保留旧调用格式。匹配的 Modbus 异常码 01 会自动记为 rejected；旧版误记为 unknown 的同类回执随服务启动自动修正。其余未知结果不能通过人工核实放行。此工具不会发送指令。',
       inputSchema: { device_id: zz.number().int().positive(), operation_id: zz.string().uuid(), confirmed_on_site: zz.literal(true) },
     }, async args => {
       try {

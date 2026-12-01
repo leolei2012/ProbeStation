@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os'
 import { join, relative, resolve } from 'node:path'
 import Fastify from 'fastify'
 import { ConfigStore } from '../packages/config/src/index.ts'
+import { installRegisterWriteSchema } from '../packages/config/src/register-writes.ts'
 import { registerWriteSource, type GuardedWritePlan } from '../packages/core/src/guarded-register-write.ts'
 import { registerRegisterWrite } from '../packages/api/src/register-write.ts'
 import { executeBoundWrite, writeCrc, type BoundWire } from '../packages/modbus/src/bound-write.ts'
@@ -15,6 +16,7 @@ import { apply as pollerPlugin } from '../packages/poller/src/index.ts'
 const frames: Buffer[] = []
 let beforeOpen: (() => void) | undefined, beforeAccept: (() => void) | undefined
 let echo = true, corrupt = false, connectionFailure = false, acceptedHook: (() => void) | undefined
+let exception: number | undefined
 function factory(plan: GuardedWritePlan): BoundWire {
   const events = new EventEmitter()
   let open = false
@@ -25,8 +27,10 @@ function factory(plan: GuardedWritePlan): BoundWire {
       frames.push(Buffer.from(frame)); if (acceptedHook) setImmediate(acceptedHook)
       if (echo) setImmediate(() => {
         const tcp = plan.source.device.transport === 'tcp'
-        let reply = tcp ? Buffer.from(frame.subarray(0, 12)) : Buffer.from(frame.subarray(0, 6))
-        if (tcp) reply.writeUInt16BE(6, 4)
+        const header = frame.subarray(0, tcp ? 7 : 1)
+        const pdu = exception === undefined ? frame.subarray(header.length, header.length + 5) : Buffer.from([plan.functionCode | 0x80, exception])
+        let reply = Buffer.concat([header, pdu])
+        if (tcp) reply.writeUInt16BE(1 + pdu.length, 4)
         else { const crc = Buffer.alloc(2); crc.writeUInt16LE(writeCrc(reply)); reply = Buffer.concat([reply, crc]) }
         if (corrupt) reply[0] ^= 1
         // fragmented native input must still match the one operation's response
@@ -122,8 +126,35 @@ try {
   cfg.updateObject(d.id, { transport: 'rtu', serialPath: 'COM77', baudRate: 9600 })
   const rtu = await prepare('65538')
   assert.equal((await execute(rtu.id)).json().state, 'acknowledged'); assert.equal(frames.at(-1)![0], 9); assert.equal(frames.at(-1)![1], 16)
-  const bad = await prepare(); corrupt = true
+  cfg.updateRegister(r.id, { dataType: 'uint16' })
+  const denied = await prepare('1')
+  exception = 1
+  const deniedResult = (await execute(denied.id)).json()
+  assert.equal(deniedResult.state, 'rejected'); assert.match(deniedResult.message, /FC06.*01.*FC16/)
+  const afterDenial = frames.length
+  assert.equal((await execute(denied.id)).json().state, 'rejected')
+  assert.equal(frames.length, afterDenial)
+  assert.deepEqual(cfg.listPendingRegisterWrites(d.id).operations, [])
+
+  // Recreate the terminal receipt written by the previous implementation.
+  const legacy = await prepare('1'), olderPrepared = await prepare('0')
+  cfg.claimRegisterWrite(legacy.id)
+  cfg.acceptRegisterWrite(legacy.plan, () => {})
+  cfg.finishRegisterWrite(legacy.id, 'unknown', '设备返回 Modbus 异常码 1；可能已执行，请现场核实，不要自动重发。')
+  installRegisterWriteSchema((cfg as unknown as { connection: DatabaseSync }).connection)
+  assert.equal(cfg.getRegisterWrite(legacy.id).state, 'rejected')
+  assert.equal(frames.length, afterDenial, 'startup recovery does not emit frames')
+  assert.equal(cfg.getRegisterWrite(lost.id).state, 'unknown', 'a real timeout remains unresolved after recovery')
+  assert.equal(cfg.getRegisterWrite(olderPrepared.id).state, 'not-sent')
+  assert.deepEqual(cfg.listPendingRegisterWrites(d.id).operations, [])
+  exception = undefined
+  const newCommand = await prepare('1')
+  assert.equal((await execute(newCommand.id)).json().state, 'acknowledged')
+
+  const bad = await prepare()
+  corrupt = true; exception = 1
   assert.equal((await execute(bad.id)).json().state, 'unknown'); corrupt = false
+  exception = undefined
   assert.equal(cfg.pendingRegisterWritesForPoint(r.id).channel, 'rtu:com77')
   assert.equal(cfg.listPendingRegisterWrites(d.id).operations[0].id, bad.id, 'RTU blockers are discoverable without the original browser receipt')
   const tamper = await execute(wide.id, { version: 1, value: 0 }); assert.equal(tamper.statusCode, 400)

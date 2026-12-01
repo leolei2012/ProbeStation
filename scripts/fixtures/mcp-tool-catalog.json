@@ -1,5 +1,5 @@
 {
-  "baseline": "fixed-channel OTA adds ota_upgrade_bound",
+  "baseline": "bound OTA and register exception 01 review",
   "names": [
     "get_register_edit_snapshot",
     "update_register",
@@ -59,5 +59,5 @@
     "ota_status",
     "ota_abort"
   ],
-  "sha256": "4b1a5e4f9f8753130394dc5d10fc6be874de8ce209082a6b6be2788c6807a552"
+  "sha256": "0e3019574ee814ea822872db85365f082ec3fc0621f0590bb0f2fcf2fa048af4"
 }

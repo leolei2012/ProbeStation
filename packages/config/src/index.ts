@@ -26,7 +26,7 @@ import { parseLogCleanupPreview, parseLogCleanupRequest, type LogCleanupPreview,
 import { activationMatches, activationTarget, captureActivation, parseActivationRequest, type ActivationKind, type ActivationSnapshot } from '../../core/src/activation-settings.ts'
 import { closeResourceDependents, registerResourceCleanup, throwCleanupErrors } from '../../core/src/resource-close.ts'
 import { installRegisterWriteSchema, RegisterWrites } from './register-writes.ts'
-import { registerWriteChannel, type BoundOtaPlan, type GuardedWritePlan } from '../../core/src/guarded-register-write.ts'
+import { registerWriteChannel, type BoundOtaPlan, type GuardedWritePlan, type RegisterWriteOutcomeState } from '../../core/src/guarded-register-write.ts'
 
 export const name = 'config'
 
@@ -96,7 +96,7 @@ export class ConfigStore {
   getRegisterWrite(id: string) { return this.registerWrites.get(id) }
   cancelPreparedRegisterWrite(id: string) { return this.registerWrites.cancelPrepared(id) }
   acceptRegisterWrite(plan: GuardedWritePlan, send: () => void) { return this.registerWrites.send(plan, send) }
-  finishRegisterWrite(id: string, state: 'acknowledged' | 'not-sent' | 'unknown', message: string) { return this.registerWrites.finish(id, state, message) }
+  finishRegisterWrite(id: string, state: RegisterWriteOutcomeState, message: string) { return this.registerWrites.finish(id, state, message) }
   reviewUnknownRegisterWrite(id: string) { return this.registerWrites.reviewUnknown(id) }
   private restoring = false
   private logCleanupScope = randomUUID()

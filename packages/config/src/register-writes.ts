@@ -4,7 +4,29 @@ import { otaWriteTarget, registerWriteChannel, type PendingRegisterWrites, type 
 import type { DatabaseSync } from 'node:sqlite'
 import { DATA_TYPES, decodeRegister, encodeRegister, registerWidth, baseType } from '../../core/src/codec.ts'
 import { parseRegisterWriteValue } from '../../core/src/register-write-value.ts'
-import { registerWriteSource, registerWriteSourceMatches, writeConflict, type GuardedWritePlan, type GuardedWriteResult, type GuardedWriteState } from '../../core/src/guarded-register-write.ts'
+import { illegalWriteFunctionMessage, registerWriteSource, registerWriteSourceMatches, writeConflict, type GuardedWritePlan, type GuardedWriteResult, type GuardedWriteState, type RegisterWriteOutcomeState } from '../../core/src/guarded-register-write.ts'
+
+// Exact terminal message emitted by the old fixed-wire receive path after a frame matched.
+// The old driver could return this result only after its dedicated handle closed.
+const legacyIllegalFunction = '设备返回 Modbus 异常码 1；可能已执行，请现场核实，不要自动重发。'
+
+function recoverLegacyIllegalFunctionResults(db: DatabaseSync) {
+  const receipts = db.prepare("SELECT id,channel,plan FROM register_write_operations WHERE state='unknown' AND message=?").all(legacyIllegalFunction)
+  const reject = db.prepare("UPDATE register_write_operations SET state='rejected',message=? WHERE id=? AND state='unknown' AND message=?")
+  const cancel = db.prepare("UPDATE register_write_operations SET state='not-sent',message='历史拒绝回执已结案，旧的未提交计划已取消。' WHERE channel=? AND state='prepared'")
+  for (const receipt of receipts) {
+    let plan: GuardedWritePlan
+    try { plan = JSON.parse(String(receipt.plan)) }
+    catch { continue }
+    const device = plan?.source?.device
+    if (!device || plan.version !== 1 || plan.id !== receipt.id || plan.channel !== receipt.channel ||
+        (plan.functionCode !== 6 && plan.functionCode !== 16) ||
+        (device.transport !== 'tcp' && device.transport !== 'rtu') ||
+        typeof device.ip !== 'string' || plan.channel !== registerWriteChannel(device)) continue
+    const result = reject.run(illegalWriteFunctionMessage(plan.functionCode), plan.id, legacyIllegalFunction)
+    if (result.changes) cancel.run(plan.channel)
+  }
+}
 
 export function installRegisterWriteSchema(db: DatabaseSync) {
   db.exec(`CREATE TABLE IF NOT EXISTS register_write_revision(singleton INTEGER PRIMARY KEY CHECK(singleton=1), revision TEXT NOT NULL);
@@ -14,6 +36,7 @@ export function installRegisterWriteSchema(db: DatabaseSync) {
     CREATE TABLE IF NOT EXISTS ota_write_operations(id TEXT PRIMARY KEY, channel TEXT NOT NULL, device_id INTEGER NOT NULL, state TEXT NOT NULL, plan TEXT NOT NULL, message TEXT NOT NULL DEFAULT '');
     CREATE INDEX IF NOT EXISTS ota_write_channel ON ota_write_operations(channel,state);
     CREATE INDEX IF NOT EXISTS ota_write_device ON ota_write_operations(device_id);`)
+  recoverLegacyIllegalFunctionResults(db)
   // Database triggers include other SQLite connections and bulk/legacy import paths. Rolled-back edits do not advance it.
   for (const table of ['monitor_objects', 'register_groups', 'registers']) for (const event of ['INSERT', 'UPDATE', 'DELETE']) {
     db.exec(`CREATE TRIGGER IF NOT EXISTS write_revision_${table}_${event} AFTER ${event} ON ${table}
@@ -227,7 +250,7 @@ export class RegisterWrites {
       accept()
     })
   }
-  finish(id: string, state: 'acknowledged' | 'not-sent' | 'unknown', message: string) {
+  finish(id: string, state: RegisterWriteOutcomeState, message: string) {
     const result = this.transaction(db => {
       const operation = this.row(db, id)
       this.assertOwnership(operation)
@@ -248,8 +271,6 @@ export class RegisterWrites {
   reviewUnknown(id: string) {
     const operation = this.get(id)
     if (operation.state !== 'unknown') throw writeConflict('只能核实结果未知的操作；发送中记录保持阻止。')
-    // Neither a local idle flag nor an on-site value proves every original sender is quiescent.
-    // No supported cross-process termination proof exists, so there is no safe unlock here.
-    throw this.ownershipConflict('无法证明原发送者已停止且不会继续发送；即使已现场核实也保持通道阻止。当前版本不支持安全解除，请勿重试写入、删除记录或更换配置库绕过。')
+    throw this.ownershipConflict('该操作仍缺少明确的设备拒绝回执，通道继续保留阻止。')
   }
 }

@@ -99,7 +99,7 @@ MCP `write_register` 现在走来源绑定发送链路，支持主站保持寄�
 
 向用户展示实际旧指令及不确定性。当前版本不能可靠证明原发送者已停止且不会继续发送，因此 `review_register_write_result` 保留旧参数格式但拒绝解除；不要把现场确认、超时、当前读数、重启或本进程空闲当作停止证明。旧版 `reviewed-unknown` 记录也不能提供该证明。不要删除记录、更换配置库或自动重试来绕过阻止。
 
-GUI 打开当前写入窗口即可只读查看同通道记录。旧页面可能仍显示“已核实，解除阻塞”，但新后台拒绝且草稿保留。REST 的 GET `/api/registers/:id/write/pending`（需要 `x-probestation-write:1`）继续只读可用；解除请求保留格式但不能放行。详见[防御性收紧与局限](../develop/215-发送所有权与人工解除失败关闭.md)。
+GUI 打开当前写入窗口即可查看同通道记录。REST 查询使用 GET `/api/registers/:id/write/pending`，请求头为 `x-probestation-write:1`。完整匹配的 Modbus 异常码 01 回执自动记为 `rejected`，表示设备拒绝本次功能码。旧版误记成 `unknown` 的同类回执在启动时自动修正并保留历史。超时、错误帧和其他结果未知的记录仍保持阻止。详见[发送所有权与解除限制](../develop/215-发送所有权与人工解除失败关闭.md)。
 
 ### 点位表和告警
 

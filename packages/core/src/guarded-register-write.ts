@@ -37,12 +37,18 @@ export function registerWriteSourceMatches(expected: unknown, actual: object): b
   }
   return equal(expected, actual)
 }
-export type GuardedWriteState = 'prepared' | 'sending' | 'acknowledged' | 'not-sent' | 'unknown' | 'reviewed-unknown'
+export type RegisterWriteOutcomeState = 'acknowledged' | 'not-sent' | 'rejected' | 'unknown'
+export type GuardedWriteState = RegisterWriteOutcomeState | 'prepared' | 'sending' | 'reviewed-unknown'
 export interface GuardedWritePlan {
   version: 1; id: string; scope: string; revision: string; channel: string; source: RegisterWriteSource
   value: string; words: number[]; functionCode: 6 | 16; timeoutMs: number; expiresAt: number
 }
 export interface GuardedWriteResult { version: 1; id: string; state: GuardedWriteState; plan: GuardedWritePlan; message: string }
+export function illegalWriteFunctionMessage(functionCode: GuardedWritePlan['functionCode']) {
+  const label = functionCode === 6 ? 'FC06' : 'FC16'
+  return '设备拒绝了 ' + label + ' 写入（Modbus 异常码 01：不支持该功能码或当前状态不允许）。' +
+    (functionCode === 6 ? ' 若设备支持 FC16，可选择“写多个寄存器”并提交一条新指令。' : '')
+}
 export function writeConflict(message = '设备、从站或点位配置已变化，请重新准备并确认。') {
   return Object.assign(new Error(message), { statusCode: 409, code: 'WRITE_SOURCE_CHANGED' })
 }

@@ -2,7 +2,7 @@ import net from 'node:net'
 import { randomInt } from 'node:crypto'
 import { EventEmitter } from 'node:events'
 import { SerialPort } from 'serialport'
-import type { GuardedWritePlan } from '../../core/src/guarded-register-write.ts'
+import { illegalWriteFunctionMessage, type GuardedWritePlan, type RegisterWriteOutcomeState } from '../../core/src/guarded-register-write.ts'
 
 export interface BoundWire {
   events: EventEmitter
@@ -73,7 +73,7 @@ export function createNativeDeviceWire(d: GuardedWritePlan['source']['device'], 
 }
 export const nativeBoundWire: BoundWireFactory = plan => createNativeBoundWire(plan)
 
-export type BoundWriteOutcome = { state: 'acknowledged' | 'not-sent' | 'unknown'; message: string }
+export type BoundWriteOutcome = { state: RegisterWriteOutcomeState; message: string }
 export async function executeBoundWrite(plan: GuardedWritePlan, accept: (send: () => void) => void, current: () => boolean,
   factory: BoundWireFactory = nativeBoundWire, capture: (direction: 'tx' | 'rx', bytes: Buffer) => void = () => {}): Promise<BoundWriteOutcome> {
   const wire = factory(plan), transaction = randomInt(1, 65536), frame = boundWriteFrame(plan, transaction), tcp = plan.source.device.transport === 'tcp'
@@ -100,7 +100,11 @@ export async function executeBoundWrite(plan: GuardedWritePlan, accept: (send: (
       if (data.length !== length || data[0] !== plan.source.group.slaveId || writeCrc(data.subarray(0, -2)) !== data.readUInt16LE(data.length - 2)) { fail(new Error('RTU 响应地址、长度或 CRC 不匹配')); return }
       pdu = data.subarray(1, -2)
     }
-    if (pdu[0] === (plan.functionCode | 0x80) && pdu.length === 2) { fail(new Error('设备返回 Modbus 异常码 ' + pdu[1])); return }
+    if (pdu[0] === (plan.functionCode | 0x80) && pdu.length === 2) {
+      if (pdu[1] === 1) settle({ state: 'rejected', message: illegalWriteFunctionMessage(plan.functionCode) })
+      else fail(new Error('设备返回 Modbus 异常码 ' + pdu[1]))
+      return
+    }
     const expected = tcp ? frame.subarray(7, 12) : frame.subarray(1, 6)
     if (pdu.length !== 5 || !pdu.equals(expected)) { fail(new Error('写入回执的功能码、地址、值或数量不匹配')); return }
     settle({ state: 'acknowledged', message: '设备已返回匹配的 Modbus 写入回执。此回执不等于压缩机已实际运转。' })

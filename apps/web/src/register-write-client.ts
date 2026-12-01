@@ -11,7 +11,7 @@ async function request(path: string, body: unknown, timeout: number, fetcher: ty
   } finally { clearTimeout(timer) }
 }
 function validResult(data: any): data is GuardedWriteResult {
-  return !!data && data.version === 1 && typeof data.id === 'string' && data.plan?.version === 1 && data.plan?.id === data.id && Array.isArray(data.plan.words) && data.plan.words.length >= 1 && data.plan.words.length <= 4 && data.plan.words.every((w: unknown) => Number.isInteger(w) && Number(w) >= 0 && Number(w) <= 65535) && !!data.plan.source?.device && !!data.plan.source?.group && !!data.plan.source?.register && Number.isFinite(data.plan.expiresAt) && Number.isFinite(data.plan.timeoutMs) && ['prepared', 'sending', 'acknowledged', 'not-sent', 'unknown', 'reviewed-unknown'].includes(data.state)
+  return !!data && data.version === 1 && typeof data.id === 'string' && data.plan?.version === 1 && data.plan?.id === data.id && Array.isArray(data.plan.words) && data.plan.words.length >= 1 && data.plan.words.length <= 4 && data.plan.words.every((w: unknown) => Number.isInteger(w) && Number(w) >= 0 && Number(w) <= 65535) && !!data.plan.source?.device && !!data.plan.source?.group && !!data.plan.source?.register && Number.isFinite(data.plan.expiresAt) && Number.isFinite(data.plan.timeoutMs) && ['prepared', 'sending', 'acknowledged', 'not-sent', 'rejected', 'unknown', 'reviewed-unknown'].includes(data.state)
 }
 export async function writeRequest(path: string, body?: unknown, timeout = 15000, fetcher: typeof fetch = fetch): Promise<GuardedWriteResult> {
   const data = await request(path, body, timeout, fetcher)
