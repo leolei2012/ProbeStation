@@ -1,10 +1,19 @@
 import type { Context } from 'cordis'
-import ExcelJS from 'exceljs'
+import { once } from 'node:events'
+import { createWriteStream, mkdirSync, renameSync, statSync, unlinkSync } from 'node:fs'
+import { dirname } from 'node:path'
+import type ExcelJS from 'exceljs'
 import { parsePointBook } from './pointbook.ts'
+
+let excelModPromise: Promise<typeof ExcelJS> | null = null
+async function loadExcelJS(): Promise<typeof ExcelJS> {
+  if (!excelModPromise) excelModPromise = import('exceljs').then(m => ((m as any).default ?? m) as typeof ExcelJS)
+  return excelModPromise
+}
 import { assertExportableGroupName, createSheetNameAllocator } from './sheet-names.ts'
 import { historyColumnNames } from './history-columns.ts'
 import { areaForFunction, formatRegisterValue, decodeHistoricalSample, historyVerificationLabel, type HistoryVerification } from '@probebench/core'
-import { HISTORY_EXPORT_RAW_LIMIT, HISTORY_XLSX_POINT_LIMIT, HistoryExportColumnLimitError, HistoryExportLimitError, historyExportReadRanges } from '../../core/src/history-export-policy.ts'
+import { HISTORY_EXPORT_RAW_LIMIT, HISTORY_XLSX_COLUMN_LIMIT, HISTORY_XLSX_POINT_LIMIT, HistoryExportColumnLimitError, HistoryExportLimitError, historyExportReadRanges } from '../../core/src/history-export-policy.ts'
 import { withRegisterSources } from '../../core/src/sample-source.ts'
 import type { PointBookImportReport } from '../../config/src/index.ts'
 
@@ -100,6 +109,7 @@ export class Sink {
   async exportXlsx(objectId: number, start: string, end: string, registerIds?: number[], tzOffsetMin = 0): Promise<Buffer> {
     const { registers, tsOrder, formatted, verification } = await this.collect(objectId, start, end, registerIds, 'xlsx')
     const names = historyColumnNames(registers, [`timestamp(${tzLabel(tzOffsetMin)})`, `timestamp (${tzLabel(tzOffsetMin)})`])
+    const ExcelJS = await loadExcelJS()
     const wb = new ExcelJS.Workbook()
     const sheet = wb.addWorksheet('data')
     sheet.columns = [
@@ -151,6 +161,7 @@ export class Sink {
       const regs = [...this.ctx.config.listRegisters(g.id)].sort((a: any, b: any) => a.startAddress - b.startAddress || a.id - b.id)
       return { g, regs, name: allocate(g.name) }
     })
+    const ExcelJS = await loadExcelJS()
     const wb = new ExcelJS.Workbook()
 
     // 设备信息 sheet
@@ -221,6 +232,7 @@ export class Sink {
    */
   async importPointBook(objectId: number, buffer: Buffer, replace = true): Promise<PointBookImportReport> {
     if (!this.ctx.config.getObject(objectId)) throw new Error('device not found: ' + objectId)
+    const ExcelJS = await loadExcelJS()
     const wb = new ExcelJS.Workbook()
     await wb.xlsx.load(buffer as any)
     const cfg = this.ctx.config
@@ -244,6 +256,256 @@ export class Sink {
       catch { result.warnings.push('点位表已提交，但日志写入失败；请核对返回结果，勿重复导入。') }
     }
     return result
+  }
+
+  /** Fast preflight count for local unlimited disk export. */
+  async estimateExport(
+    objectId: number,
+    start: string,
+    end: string,
+    registerIds?: number[],
+  ): Promise<{ rawRows: number; timestamps: number; pointCount: number; deviceName: string }> {
+    const obj = this.ctx.config.getObject?.(objectId)
+    let registers = withRegisterSources<any>(
+      this.ctx.config.listRegistersByObject(objectId),
+      this.ctx.config.listGroups?.(objectId) ?? [],
+      obj,
+    )
+    if (registerIds && registerIds.length > 0) {
+      const idSet = new Set(registerIds)
+      registers = registers.filter((r: any) => idSet.has(r.id))
+    }
+    const ranges = historyExportReadRanges(registers)
+    const counts = registers.length && typeof this.ctx.store.countObjectForExport === 'function'
+      ? await this.ctx.store.countObjectForExport(objectId, start, end, ranges)
+      : { rawRows: 0, timestamps: 0 }
+    return {
+      rawRows: counts.rawRows,
+      timestamps: counts.timestamps,
+      pointCount: registers.length,
+      deviceName: String(obj?.name ?? `device-${objectId}`),
+    }
+  }
+
+  /**
+   * Unlimited local-disk export for desktop/loopback mode.
+   * Reads DuckDB in keyset-paginated timestamp chunks and streams directly to disk
+   * with constant memory and atomic `.part` -> final rename.
+   */
+  async exportToFile(options: {
+    objectId: number
+    start: string
+    end: string
+    registerIds?: number[]
+    tzOffsetMin?: number
+    format: 'csv' | 'xlsx'
+    filePath: string
+    clean?: boolean
+    batchTimestamps?: number
+    signal?: AbortSignal
+    onProgress?: (progress: { exportedTimestamps: number; exportedRawRows: number; bytesWritten: number }) => void
+  }): Promise<{ filePath: string; exportedTimestamps: number; exportedRawRows: number; bytesWritten: number; sheets: number }> {
+    const {
+      objectId,
+      start,
+      end,
+      registerIds,
+      tzOffsetMin = 0,
+      format,
+      filePath,
+      clean = true,
+      batchTimestamps = 2000,
+      signal,
+      onProgress,
+    } = options
+    signal?.throwIfAborted()
+
+    const obj = this.ctx.config.getObject?.(objectId)
+    let registers = withRegisterSources<any>(
+      this.ctx.config.listRegistersByObject(objectId),
+      this.ctx.config.listGroups?.(objectId) ?? [],
+      obj,
+    )
+    if (registerIds && registerIds.length > 0) {
+      const idSet = new Set(registerIds)
+      registers = registers.filter((r: any) => idSet.has(r.id))
+    }
+    const maxXlsxPoints = clean ? (HISTORY_XLSX_COLUMN_LIMIT - 1) : HISTORY_XLSX_POINT_LIMIT
+    if (format === 'xlsx' && registers.length > maxXlsxPoints) {
+      throw new HistoryExportColumnLimitError()
+    }
+    if (typeof this.ctx.store.queryObjectExportChunk !== 'function') {
+      throw new Error('当前存储引擎不支持分批流式导出。')
+    }
+
+    const ranges = historyExportReadRanges(registers)
+    const timestampCol = format === 'csv' ? `timestamp(${tzLabel(tzOffsetMin)})` : `timestamp (${tzLabel(tzOffsetMin)})`
+    const names = historyColumnNames(registers, [`timestamp(${tzLabel(tzOffsetMin)})`, `timestamp (${tzLabel(tzOffsetMin)})`])
+
+    mkdirSync(dirname(filePath), { recursive: true })
+    const tmpPath = `${filePath}.${process.pid}.${Date.now()}.part`
+    const cleanupPart = () => { try { unlinkSync(tmpPath) } catch { /* ignore */ } }
+
+    let exportedTimestamps = 0
+    let exportedRawRows = 0
+    let bytesWritten = 0
+    let sheets = 1
+
+    const decodeBatch = (rows: any[]) => {
+      const byTs = new Map<string, any[]>()
+      for (const p of rows) {
+        const ts = p.timestampMs != null ? new Date(p.timestampMs).toISOString() : p.ts
+        let list = byTs.get(ts)
+        if (!list) { list = []; byTs.set(ts, list) }
+        list.push(p)
+      }
+      return byTs
+    }
+
+    if (format === 'csv') {
+      const ws = createWriteStream(tmpPath, { encoding: 'utf8', highWaterMark: 256 * 1024 })
+      let streamError: Error | null = null
+      ws.on('error', err => { streamError = err })
+      const writeChunk = async (text: string) => {
+        if (streamError) throw streamError
+        bytesWritten += Buffer.byteLength(text, 'utf8')
+        if (!ws.write(text)) await once(ws, 'drain')
+        if (streamError) throw streamError
+      }
+      try {
+        const header = clean
+          ? [timestampCol, ...names]
+          : [timestampCol, ...names.flatMap(n => [n, n + '__batch_status', n + '__automatic_eligible'])]
+        // UTF-8 BOM ensures Chinese column headers open cleanly in Windows Excel.
+        await writeChunk('\uFEFF' + header.map(escapeCsv).join(',') + '\n')
+
+        let afterTs: string | null = null
+        let hasMore = registers.length > 0
+        while (hasMore) {
+          signal?.throwIfAborted()
+          const chunk: { rows: any[]; lastTs: string | null; timestampCount: number; hasMore: boolean } = await this.ctx.store.queryObjectExportChunk(objectId, start, end, afterTs, batchTimestamps, ranges)
+          signal?.throwIfAborted()
+          if (chunk.rows.length === 0) break
+          const byTs = decodeBatch(chunk.rows)
+          const lines: string[] = []
+          for (const [ts, tsRows] of byTs) {
+            const cells = [formatTsLocal(ts, tzOffsetMin)]
+            for (const r of registers) {
+              const sample = decodeHistoricalSample(r, tsRows.filter((p: any) => p.area === areaForFunction(r.functionCode)))
+              const val = sample.value == null ? '' : formatRegisterValue(r.dataType, sample.words)
+              if (clean) {
+                cells.push(val)
+              } else {
+                cells.push(val, historyVerificationLabel[sample.verification], sample.verification === 'verified' ? 'true' : 'false')
+              }
+            }
+            lines.push(cells.map(escapeCsv).join(','))
+          }
+          if (lines.length > 0) await writeChunk(lines.join('\n') + '\n')
+          exportedTimestamps += byTs.size
+          exportedRawRows += chunk.rows.length
+          onProgress?.({ exportedTimestamps, exportedRawRows, bytesWritten })
+          afterTs = chunk.lastTs
+          hasMore = chunk.hasMore && afterTs !== null
+          await new Promise<void>(resolveYield => setImmediate(resolveYield))
+        }
+
+        ws.end()
+        await once(ws, 'finish')
+        if (streamError) throw streamError
+        bytesWritten = statSync(tmpPath).size
+        renameSync(tmpPath, filePath)
+        onProgress?.({ exportedTimestamps, exportedRawRows, bytesWritten })
+        return { filePath, exportedTimestamps, exportedRawRows, bytesWritten, sheets: 1 }
+      } catch (err) {
+        try { ws.destroy() } catch { /* ignore */ }
+        cleanupPart()
+        throw err
+      }
+    }
+
+    // Streaming XLSX directly to disk, automatically rolling over every 1,000,000 rows per worksheet.
+    const ExcelJS = await loadExcelJS()
+    const writer = new ExcelJS.stream.xlsx.WorkbookWriter({ filename: tmpPath, useStyles: false, useSharedStrings: false })
+    const XLSX_ROWS_PER_SHEET = 1_000_000
+    const makeDataSheet = (sheetIndex: number) => {
+      const sheetName = sheetIndex === 1 ? 'data' : `data_${sheetIndex}`
+      const ws = writer.addWorksheet(sheetName)
+      ws.columns = clean
+        ? [{ header: timestampCol, key: 'ts', width: 24 }, ...registers.map((r: any, i: number) => ({ header: names[i], key: `r${r.id}`, width: 20 }))]
+        : [
+            { header: timestampCol, key: 'ts', width: 24 },
+            ...registers.flatMap((r: any, i: number) => [
+              { header: names[i], key: `r${r.id}`, width: 22 },
+              { header: names[i] + '__batch_status', key: `s${r.id}`, width: 24 },
+              { header: names[i] + '__automatic_eligible', key: `a${r.id}`, width: 26 },
+            ]),
+          ]
+      ws.getRow(1).commit()
+      return ws
+    }
+
+    try {
+      let sheetIndex = 1
+      let rowsInSheet = 0
+      let currentSheet = makeDataSheet(sheetIndex)
+      let afterTs: string | null = null
+      let hasMore = registers.length > 0
+
+      while (hasMore) {
+        signal?.throwIfAborted()
+        const chunk: { rows: any[]; lastTs: string | null; timestampCount: number; hasMore: boolean } = await this.ctx.store.queryObjectExportChunk(objectId, start, end, afterTs, batchTimestamps, ranges)
+        signal?.throwIfAborted()
+        if (chunk.rows.length === 0) break
+        const byTs = decodeBatch(chunk.rows)
+        for (const [ts, tsRows] of byTs) {
+          if (rowsInSheet >= XLSX_ROWS_PER_SHEET) {
+            currentSheet.commit()
+            sheetIndex++
+            sheets = sheetIndex
+            rowsInSheet = 0
+            currentSheet = makeDataSheet(sheetIndex)
+          }
+          const rowObj: Record<string, unknown> = { ts: formatTsLocal(ts, tzOffsetMin) }
+          for (const r of registers) {
+            const sample = decodeHistoricalSample(r, tsRows.filter((p: any) => p.area === areaForFunction(r.functionCode)))
+            const val = sample.value == null ? null : formatRegisterValue(r.dataType, sample.words)
+            rowObj[`r${r.id}`] = val
+            if (!clean) {
+              rowObj[`s${r.id}`] = historyVerificationLabel[sample.verification]
+              rowObj[`a${r.id}`] = sample.verification === 'verified'
+            }
+          }
+          currentSheet.addRow(rowObj).commit()
+          rowsInSheet++
+        }
+        exportedTimestamps += byTs.size
+        exportedRawRows += chunk.rows.length
+        try { bytesWritten = statSync(tmpPath).size } catch { /* ignore */ }
+        onProgress?.({ exportedTimestamps, exportedRawRows, bytesWritten })
+        afterTs = chunk.lastTs
+        hasMore = chunk.hasMore && afterTs !== null
+        await new Promise<void>(resolveYield => setImmediate(resolveYield))
+      }
+
+      currentSheet.commit()
+      const metaSheet = writer.addWorksheet('点位信息')
+      metaSheet.addRow(['数据列', '点位ID', '分组ID', '从站', '数据区', '地址', '数据类型', '单位']).commit()
+      registers.forEach((r: any, i: number) => {
+        metaSheet.addRow([names[i], r.id, r.groupId ?? null, r.slaveId ?? null, areaForFunction(r.functionCode), r.startAddress, r.dataType, r.unit ?? '']).commit()
+      })
+      metaSheet.commit()
+      signal?.throwIfAborted()
+      await writer.commit()
+      bytesWritten = statSync(tmpPath).size
+      renameSync(tmpPath, filePath)
+      onProgress?.({ exportedTimestamps, exportedRawRows, bytesWritten })
+      return { filePath, exportedTimestamps, exportedRawRows, bytesWritten, sheets }
+    } catch (err) {
+      try { (writer as any).zip?.abort?.() } catch { /* ignore */ }
+      cleanupPart()
+      throw err
+    }
   }
 }
 

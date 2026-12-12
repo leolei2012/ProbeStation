@@ -473,6 +473,138 @@ export class DuckDBStore {
     })
   }
 
+  /** Fast estimate for local unlimited export (total raw rows & distinct timestamps). */
+  async countObjectForExport(
+    objectId: number,
+    start: string,
+    end: string,
+    ranges?: readonly HistoryExportReadRange[],
+  ): Promise<{ rawRows: number; timestamps: number }> {
+    this.assertOpen()
+    if (ranges?.length === 0) return { rawRows: 0, timestamps: 0 }
+    return this.read(async () => {
+      await this.mutations
+      const conn = await this.ready
+      const startUtc = this.normalizeToUtc(start)
+      const endUtc = this.normalizeToUtc(end)
+      const params: Record<string, string | number | null> = { objectId, start: startUtc, end: endUtc }
+      const scopes = ranges?.map((range, i) => {
+        params[`exportArea${i}`] = range.area
+        params[`exportStart${i}`] = range.startAddress
+        params[`exportEnd${i}`] = range.endAddress
+        params[`exportSlave${i}`] = range.slaveId ?? null
+        return `($exportArea${i}, $exportStart${i}, $exportEnd${i}, CAST($exportSlave${i} AS INTEGER))`
+      })
+      const selected = scopes?.length
+        ? `AND EXISTS (SELECT 1 FROM (VALUES ${scopes.join(',')}) AS export_scope(area, lo, hi, slave_id)
+           WHERE export_scope.area = poll_data.area AND poll_data.address BETWEEN export_scope.lo AND export_scope.hi
+           AND (export_scope.slave_id IS NULL OR poll_data.slave_id = export_scope.slave_id OR poll_data.slave_id IS NULL))`
+        : ''
+      const reader = await conn.runAndReadAll(
+        `SELECT COUNT(*) AS raw_rows, COUNT(DISTINCT ts) AS ts_count FROM poll_data
+         WHERE object_id = $objectId AND ts >= $start AND ts <= $end ${selected}`,
+        params,
+      )
+      const row = reader.getRowObjects()[0] as { raw_rows?: unknown; ts_count?: unknown } | undefined
+      return {
+        rawRows: Number(row?.raw_rows ?? 0),
+        timestamps: Number(row?.ts_count ?? 0),
+      }
+    })
+  }
+
+  /**
+   * Keyset-paginated export chunk reader by distinct timestamp (`ts > afterTs`).
+   * Keeps every word of a given timestamp together in the same batch so multi-word
+   * registers decode losslessly with constant memory for unlimited exports.
+   */
+  async queryObjectExportChunk(
+    objectId: number,
+    start: string,
+    end: string,
+    afterTs: string | null,
+    tsLimit = 2000,
+    ranges?: readonly HistoryExportReadRange[],
+  ): Promise<{
+    rows: Array<{ ts: string; area: ModbusArea; address: number; rawValue: number; quality: string; slaveId: number | null; batchId: string | null; timestampMs: number }>
+    lastTs: string | null
+    timestampCount: number
+    hasMore: boolean
+  }> {
+    this.assertOpen()
+    if (ranges?.length === 0) return { rows: [], lastTs: null, timestampCount: 0, hasMore: false }
+    const batchTs = Math.max(1, Math.min(20_000, Math.trunc(tsLimit) || 2000))
+    return this.read(async () => {
+      await this.mutations
+      const conn = await this.ready
+      const startUtc = this.normalizeToUtc(start)
+      const endUtc = this.normalizeToUtc(end)
+      const params: Record<string, string | number | null> = {
+        objectId,
+        start: startUtc,
+        end: endUtc,
+        limitPlusOne: batchTs + 1,
+      }
+      if (afterTs !== null) params.afterTs = afterTs
+      const scopes = ranges?.map((range, i) => {
+        params[`exportArea${i}`] = range.area
+        params[`exportStart${i}`] = range.startAddress
+        params[`exportEnd${i}`] = range.endAddress
+        params[`exportSlave${i}`] = range.slaveId ?? null
+        return `($exportArea${i}, $exportStart${i}, $exportEnd${i}, CAST($exportSlave${i} AS INTEGER))`
+      })
+      const selected = scopes?.length
+        ? `AND EXISTS (SELECT 1 FROM (VALUES ${scopes.join(',')}) AS export_scope(area, lo, hi, slave_id)
+           WHERE export_scope.area = poll_data.area AND poll_data.address BETWEEN export_scope.lo AND export_scope.hi
+           AND (export_scope.slave_id IS NULL OR poll_data.slave_id = export_scope.slave_id OR poll_data.slave_id IS NULL))`
+        : ''
+      const afterClause = afterTs !== null ? 'AND ts > CAST($afterTs AS TIMESTAMP)' : ''
+      const tsReader = await conn.runAndReadAll(
+        `SELECT DISTINCT ts FROM poll_data
+         WHERE object_id = $objectId AND ts >= $start AND ts <= $end ${afterClause} ${selected}
+         ORDER BY ts ASC
+         LIMIT $limitPlusOne`,
+        params,
+      )
+      const rawTs = (tsReader.getRowObjects() as Array<{ ts: unknown }>).map(r => String(r.ts))
+      if (rawTs.length === 0) return { rows: [], lastTs: null, timestampCount: 0, hasMore: false }
+      const hasMore = rawTs.length > batchTs
+      const pageTs = hasMore ? rawTs.slice(0, batchTs) : rawTs
+      const minTs = pageTs[0]
+      const maxTs = pageTs[pageTs.length - 1]
+      const rowParams: Record<string, string | number | null> = { objectId, minTs, maxTs }
+      if (scopes?.length && ranges) {
+        ranges.forEach((range, i) => {
+          rowParams[`exportArea${i}`] = range.area
+          rowParams[`exportStart${i}`] = range.startAddress
+          rowParams[`exportEnd${i}`] = range.endAddress
+          rowParams[`exportSlave${i}`] = range.slaveId ?? null
+        })
+      }
+      const rowReader = await conn.runAndReadAll(
+        `SELECT ts, area, address, raw_value, quality, batch_id, slave_id FROM poll_data
+         WHERE object_id = $objectId
+           AND ts >= CAST($minTs AS TIMESTAMP)
+           AND ts <= CAST($maxTs AS TIMESTAMP)
+           ${selected}
+         ORDER BY ts ASC`,
+        rowParams,
+      )
+      const rawRows = rowReader.getRowObjects() as Array<{ ts: unknown; area: unknown; address: unknown; raw_value: unknown; quality: unknown; batch_id: unknown; slave_id: unknown }>
+      const rows = rawRows.map(r => ({
+        ts: localTs(String(r.ts)),
+        timestampMs: rawTimestampMs(r.ts),
+        area: String(r.area ?? 'holding-register') as ModbusArea,
+        address: Number(r.address),
+        rawValue: Number(r.raw_value),
+        quality: String(r.quality ?? ''),
+        slaveId: r.slave_id == null ? null : Number(r.slave_id),
+        batchId: r.batch_id == null ? null : String(r.batch_id),
+      }))
+      return { rows, lastTs: maxTs, timestampCount: pageTs.length, hasMore }
+    })
+  }
+
   /** 全局快照主键为 objectId:slave:slaveId:area:address；旧别名仅单一已观测来源保留。timestamp 输出为服务器本地时间。 */
   getLatest(): Record<string, { rawValue: number; quality: string; timestamp: string; timestampMs?: number; batchId?: string | null; slaveId?: number | null }> {
     const out: Record<string, { rawValue: number; quality: string; timestamp: string; timestampMs?: number; batchId?: string | null; slaveId?: number | null }> = {}

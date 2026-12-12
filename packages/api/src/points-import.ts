@@ -1,10 +1,17 @@
 import type { FastifyInstance } from 'fastify'
-import ExcelJS from 'exceljs'
+import type ExcelJS from 'exceljs'
 import { smartParseCsv, smartParseTable } from '../../core/src/points.ts'
 import { normalizeSemanticPoint } from '../../core/src/semantic-import.ts'
 import type { ConfigStore } from '../../config/src/index.ts'
 
+let excelModPromise: Promise<typeof ExcelJS> | null = null
+async function loadExcelJS(): Promise<typeof ExcelJS> {
+  if (!excelModPromise) excelModPromise = import('exceljs').then(m => ((m as any).default ?? m) as typeof ExcelJS)
+  return excelModPromise
+}
+
 async function xlsxRows(buffer: Buffer): Promise<string[][]> {
+  const ExcelJS = await loadExcelJS()
   const wb = new ExcelJS.Workbook(); await wb.xlsx.load(buffer as any)
   const rows: string[][] = [], sheet = wb.worksheets[0]
   sheet?.eachRow(row => {
