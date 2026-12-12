@@ -71,7 +71,7 @@ export async function createOfflineTestApp() {
   })
   // Serve index ourselves so the test banner cannot be skipped by a streamed static response.
   const { readFile } = await import('node:fs/promises')
-  app.get('/', async (_req, reply) => reply.type('text/html').send(await readFile(join(staticDir, 'index.html'), 'utf8')))
+  app.get('/', async (_req, reply) => reply.header('Cache-Control', 'no-store').type('text/html').send(await readFile(join(staticDir, 'index.html'), 'utf8')))
   await app.register(fastifyStatic, { root: staticDir, prefix: '/', index: false })
   await app.register(websocket)
   app.get('/ws', { websocket: true }, socket => {
@@ -80,7 +80,32 @@ export async function createOfflineTestApp() {
   })
   app.get('/api/test-info', () => ({ edition: 'offline-readonly', dataDir, start, end, deviceId: device.id, registerIds: [reg.id, wide.id], cases, disabled: ['hardware', 'serial', 'poller', 'slave', 'AI', 'configuration writes'], realDataOpened: false }))
   app.get('/api/monitor_objects', () => cfg.listObjects().map(d => ({ ...d, connected: false })))
+  app.get('/api/monitor_objects/:id/clone-preview', (req, reply) => {
+    try { return cfg.getObjectClonePreview(Number((req.params as any).id)) }
+    catch (error: any) { return reply.code([400, 404, 409].includes(error?.statusCode) ? error.statusCode : 500).send({ error: error?.message ?? '读取失败' }) }
+  })
+  app.get('/api/monitor_objects/:id/dashboard', (req, reply) => {
+    try { return { layout: cfg.getDashboardLayout(Number((req.params as any).id)) } }
+    catch (error: any) { return reply.code([400, 404].includes(error?.statusCode) ? error.statusCode : 500).send({ error: error?.message ?? '读取失败' }) }
+  })
+  app.get('/api/network-settings', async () => {
+    const { DEFAULT_RUNTIME_NETWORK_CONFIG, listLanAddresses } = await import('../packages/core/src/runtime-config.ts')
+    return {
+      active: { ...DEFAULT_RUNTIME_NETWORK_CONFIG, webPort: 4181, hasMcpAuthToken: false, hasLanAdminKey: false },
+      saved: { ...DEFAULT_RUNTIME_NETWORK_CONFIG, webPort: 4181, hasMcpAuthToken: false, hasLanAdminKey: false },
+      lanAddresses: listLanAddresses(),
+      restartRequired: false,
+      restartSupported: false,
+      dataDir,
+      clientIsLocal: true,
+      lanWriteUnlocked: true,
+    }
+  })
   app.get('/api/monitor_objects/:id/groups', () => cfg.listGroups(device.id))
+  app.get('/api/groups/:id/settings', (req, reply) => {
+    try { return cfg.getGroupSettings(Number((req.params as any).id)) }
+    catch (error: any) { return reply.code([400, 404, 409].includes(error?.statusCode) ? error.statusCode : 500).send({ error: error?.message ?? '读取失败' }) }
+  })
   app.get('/api/groups/:id/registers', req => cfg.listRegisters(Number((req.params as any).id)))
   app.get('/api/monitor_objects/:id/latest', () => ({}))
   app.get('/api/monitor_objects/:id/slaves', () => [])

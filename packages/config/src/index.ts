@@ -19,6 +19,7 @@ import { semanticPointFields, type SemanticPointUpdate } from '../../core/src/se
 import { capturePointEditBaseline, parsePointEditRequest, pointEditMatches } from '../../core/src/point-settings-edit.ts'
 import { captureDeviceEditBaseline, deviceEditMatches, parseDeviceEditRequest } from '../../core/src/device-settings-edit.ts'
 import { captureGroupEditGraph, groupDeletionAcknowledged, groupEditInvalid, parseGroupEditChanges, planGroupResize, type GroupEditSnapshot } from '../../core/src/group-settings-edit.ts'
+import { planPointDelete, planPointInsert, pointDeleteRulesAcknowledged, type PointAddressShift } from '../../core/src/point-table-mutation.ts'
 import { RecordingIntervals, type RecordingIntervalLease, type RecordingSourceGuard } from './recording-interval.ts'
 import { alarmRuleMatches, parseAlarmEdit, invalidAlarmEdit } from '../../core/src/alarm-settings-edit.ts'
 import { captureAlarmContext, alarmContextMatches, parseAlarmContext, type AlarmContext } from '../../core/src/alarm-settings-context.ts'
@@ -283,6 +284,11 @@ export class ConfigStore {
         size INTEGER DEFAULT 0, crc32 INTEGER DEFAULT 0,
         file_path TEXT, created_at TEXT
       );
+      CREATE TABLE IF NOT EXISTS device_dashboards (
+        object_id INTEGER PRIMARY KEY,
+        layout_json TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
     `
   }
 
@@ -305,6 +311,128 @@ export class ConfigStore {
     const id = Number(res.lastInsertRowid)
     this.notify('object', id)
     return this.getObject(id)!
+  }
+  getObjectClonePreview(sourceId: number): { sourceId: number; groups: number; registers: number; rules: number } {
+    if (!Number.isSafeInteger(sourceId) || sourceId < 1) throw Object.assign(new Error('源设备编号无效。'), { statusCode: 400 })
+    const source = this.getObject(sourceId)
+    if (!source) throw Object.assign(new Error('源设备不存在。'), { statusCode: 404 })
+    const groups = this.listGroups(sourceId)
+    const regs = this.listRegistersByObject(sourceId)
+    const regIds = new Set(regs.map(r => r.id))
+    const rules = this.listRules().filter(rule => regIds.has(rule.registerId))
+    return { sourceId, groups: groups.length, registers: regs.length, rules: rules.length }
+  }
+  cloneObject(sourceId: number, request: unknown): {
+    device: DeviceRecord
+    summary: { groups: number; registers: number; rules: number }
+    groupIdMap: Record<number, number>
+    registerIdMap: Record<number, number>
+    warnings: string[]
+  } {
+    if (!Number.isSafeInteger(sourceId) || sourceId < 1) throw Object.assign(new Error('源设备编号无效。'), { statusCode: 400 })
+    if (!request || typeof request !== 'object' || Array.isArray(request)) throw Object.assign(new Error('复制设备参数无效。'), { statusCode: 400 })
+    if (this.restoring) throw Object.assign(new Error('配置正在批量更新，不能嵌套复制设备。'), { statusCode: 409 })
+    const b = request as Record<string, any>
+    const copyGroups = b.copyGroups !== false
+    const syncGroupSlaveId = b.syncGroupSlaveId !== false
+    const copyRules = copyGroups && b.copyRules !== false
+    const isActive = b.isActive === undefined ? 0 : b.isActive
+    if (isActive !== 0 && isActive !== 1) throw Object.assign(new Error('设备启用状态必须为 0 或 1。'), { statusCode: 400 })
+
+    let device!: DeviceRecord
+    const groupIdMap: Record<number, number> = {}
+    const registerIdMap: Record<number, number> = {}
+    let copiedGroups = 0, copiedRegisters = 0, copiedRules = 0
+
+    this.db.exec('BEGIN IMMEDIATE'); this.restoring = true
+    try {
+      const source = this.getObject(sourceId)
+      if (!source) throw Object.assign(new Error('源设备已不存在，无法复制。'), { statusCode: 404 })
+      const name = typeof b.name === 'string' && b.name.trim() ? b.name.trim() : `${source.name} - 副本`
+      const mode = typeof b.mode === 'string' ? b.mode : source.mode
+      const transport = typeof b.transport === 'string' ? b.transport : source.transport
+      const ip = typeof b.ip === 'string' ? b.ip.trim() : source.ip
+      const port = b.port !== undefined ? Number(b.port) : source.port
+      const serialPath = b.serialPath !== undefined ? (b.serialPath ? String(b.serialPath).trim() : null) : source.serialPath
+      const baudRate = b.baudRate !== undefined ? Number(b.baudRate) : source.baudRate
+      const parity = typeof b.parity === 'string' ? b.parity : source.parity
+      const stopBits = b.stopBits !== undefined ? Number(b.stopBits) : source.stopBits
+      const dataBits = b.dataBits !== undefined ? Number(b.dataBits) : source.dataBits
+      const flowControl = typeof b.flowControl === 'string' ? b.flowControl : source.flowControl
+      const slaveId = b.slaveId !== undefined ? Number(b.slaveId) : source.slaveId
+      const pollIntervalMs = b.pollIntervalMs !== undefined ? Number(b.pollIntervalMs) : source.pollIntervalMs
+      const timeoutMs = b.timeoutMs !== undefined ? Number(b.timeoutMs) : source.timeoutMs
+      const dataRetainSeconds = b.dataRetainSeconds !== undefined ? b.dataRetainSeconds : source.dataRetainSeconds
+
+      if (!Number.isInteger(slaveId) || slaveId < 0 || slaveId > 247) throw Object.assign(new Error('从站地址必须为 0–247 的整数。'), { statusCode: 400 })
+      this.validateDevice({ mode, ip, port, transport, serialPath, baudRate, parity, stopBits, dataBits, flowControl, slaveId })
+
+      const res = this.db.prepare(
+        'INSERT INTO monitor_objects (name, ip, port, mode, is_active, transport, serial_path, baud_rate, parity, stop_bits, data_bits, flow_control, slave_id, poll_interval_ms, timeout_ms, data_retain_seconds) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      ).run(name, ip, port, mode, isActive, transport, serialPath, baudRate, parity, stopBits, dataBits, flowControl, slaveId, pollIntervalMs, timeoutMs, dataRetainSeconds)
+      const newObjectId = Number(res.lastInsertRowid)
+
+      if (copyGroups) {
+        const sourceGroups = this.listGroups(sourceId)
+        for (const g of sourceGroups) {
+          const targetSlaveId = mode === 'slave' ? slaveId : (syncGroupSlaveId ? slaveId : g.slaveId)
+          const createdGroup = this.createGroup(newObjectId, g.name, g.functionCode, g.startAddress, g.quantity, g.mode, targetSlaveId, { isActive: g.isActive })
+          groupIdMap[g.id] = createdGroup.id
+          copiedGroups++
+          const sourceRegs = this.listRegisters(g.id)
+          for (const r of sourceRegs) {
+            const createdReg = this.createRegister(createdGroup.id, newObjectId, r.alias, r.functionCode, r.startAddress, r.dataType, {
+              quantity: r.quantity,
+              unit: r.unit,
+              factor: r.factor,
+              offset: r.offset,
+              enumJson: r.enumJson,
+              decimalPlaces: r.decimalPlaces,
+            })
+            registerIdMap[r.id] = createdReg.id
+            copiedRegisters++
+          }
+        }
+        if (copyRules) {
+          const sourceRules = this.listRules().filter(rule => Object.hasOwn(registerIdMap, rule.registerId))
+          for (const rule of sourceRules) {
+            this.createRule(registerIdMap[rule.registerId], rule.operator, rule.threshold, rule.message)
+            copiedRules++
+          }
+        }
+        if (b.copyDashboard !== false) {
+          const srcDash = this.db.prepare('SELECT layout_json FROM device_dashboards WHERE object_id = ?').get(sourceId) as { layout_json?: string } | undefined
+          if (srcDash?.layout_json) {
+            try {
+              const parsed = JSON.parse(srcDash.layout_json)
+              if (parsed?.version === 1 && Array.isArray(parsed.widgets)) {
+                const nowIso = new Date().toISOString()
+                const remapped = parsed.widgets.map((w: any, idx: number) => ({
+                  ...w,
+                  id: `w_${Date.now().toString(36)}_${idx}_${randomUUID().slice(0, 6)}`,
+                  registerId: w?.registerId != null && Object.hasOwn(registerIdMap, w.registerId) ? registerIdMap[w.registerId] : null,
+                }))
+                this.db.prepare('INSERT OR REPLACE INTO device_dashboards (object_id, layout_json, updated_at) VALUES (?, ?, ?)').run(
+                  newObjectId,
+                  JSON.stringify({ version: 1, updatedAt: nowIso, widgets: remapped }),
+                  nowIso,
+                )
+              }
+            } catch { /* Ignore malformed legacy layout JSON during clone. */ }
+          }
+        }
+      }
+
+      device = this.getObject(newObjectId)!
+      this.db.exec('COMMIT')
+    } catch (error) {
+      try { this.db.exec('ROLLBACK') } catch (rollback) { throw this.rollbackFailure(error, rollback, '复制设备回滚失败，结果待核实，勿重复提交。') }
+      throw error
+    } finally { this.restoring = false }
+
+    const warnings: string[] = []
+    try { this.notify('object', device.id) } catch { warnings.push('设备已复制创建，但变更通知失败；请刷新核对，勿重复创建。') }
+    return { device, summary: { groups: copiedGroups, registers: copiedRegisters, rules: copiedRules }, groupIdMap, registerIdMap, warnings }
   }
   updateObject(id: number, fields: Record<string, unknown>): DeviceRecord | undefined {
     const before = this.getObject(id)
@@ -375,12 +503,38 @@ export class ConfigStore {
   deleteObject(id: number): void {
     this.recordingIntervals.deleted(id)
     this.deleteAtomically(() => {
+      this.db.prepare('DELETE FROM device_dashboards WHERE object_id = ?').run(id)
       this.db.prepare('DELETE FROM alarm_rules WHERE register_id IN (SELECT id FROM registers WHERE object_id = ?)').run(id)
       this.db.prepare('DELETE FROM registers WHERE object_id = ?').run(id)
       this.db.prepare('DELETE FROM register_groups WHERE object_id = ?').run(id)
       this.db.prepare('DELETE FROM monitor_objects WHERE id = ?').run(id)
     })
     this.notify('object', id)
+  }
+  getDashboardLayout(objectId: number): { version: 1; updatedAt: string; widgets: unknown[] } | null {
+    if (!Number.isSafeInteger(objectId) || objectId < 1) throw Object.assign(new Error('设备编号无效。'), { statusCode: 400 })
+    const row = this.db.prepare('SELECT layout_json, updated_at FROM device_dashboards WHERE object_id = ?').get(objectId) as { layout_json?: string; updated_at?: string } | undefined
+    if (!row?.layout_json) return null
+    try {
+      const parsed = JSON.parse(row.layout_json)
+      if (!parsed || parsed.version !== 1 || !Array.isArray(parsed.widgets)) return null
+      return { version: 1, updatedAt: typeof parsed.updatedAt === 'string' ? parsed.updatedAt : (row.updated_at ?? new Date().toISOString()), widgets: parsed.widgets }
+    } catch { return null }
+  }
+  saveDashboardLayout(objectId: number, payload: unknown): { version: 1; updatedAt: string; widgets: unknown[] } {
+    if (!Number.isSafeInteger(objectId) || objectId < 1) throw Object.assign(new Error('设备编号无效。'), { statusCode: 400 })
+    if (!this.getObject(objectId)) throw Object.assign(new Error('设备不存在。'), { statusCode: 404 })
+    if (!payload || typeof payload !== 'object' || Array.isArray(payload)) throw Object.assign(new Error('看板布局格式无效。'), { statusCode: 400 })
+    const widgets = (payload as { widgets?: unknown }).widgets
+    if (!Array.isArray(widgets)) throw Object.assign(new Error('看板组件列表无效。'), { statusCode: 400 })
+    if (widgets.length > 200) throw Object.assign(new Error('单个设备看板最多保存 200 个组件。'), { statusCode: 400 })
+    const updatedAt = new Date().toISOString()
+    const normalized = { version: 1 as const, updatedAt, widgets }
+    const serialized = JSON.stringify(normalized)
+    if (serialized.length > 512 * 1024) throw Object.assign(new Error('看板配置体积超出上限（512 KB）。'), { statusCode: 400 })
+    this.db.prepare('INSERT OR REPLACE INTO device_dashboards (object_id, layout_json, updated_at) VALUES (?, ?, ?)').run(objectId, serialized, updatedAt)
+    this.notify('dashboard', objectId)
+    return normalized
   }
   /** Additive conditional SET; legacy inversion methods remain unchanged for existing callers. */
   setActivation(kind: ActivationKind, id: number, request: unknown): { snapshot: ActivationSnapshot; warnings: string[] } {
@@ -525,6 +679,86 @@ export class ConfigStore {
     } finally { this.restoring = false }
     const warnings: string[] = []
     try { this.notify('group', id) } catch { warnings.push('分组及点位/告警已保存，但变更通知失败；请刷新核对，勿重复保存。') }
+    return { ...result, warnings }
+  }
+  insertGroupPoint(groupId: number, request: unknown): { snapshot: GroupEditSnapshot; createdRegisterId: number; shifted: readonly PointAddressShift[]; warnings: string[] } {
+    const raw = request as any
+    if (!Number.isSafeInteger(groupId) || groupId < 1 || !raw || typeof raw !== 'object' || Array.isArray(raw) || typeof raw.expectedRevision !== 'string' || !/^v1:[a-f0-9]{64}$/.test(raw.expectedRevision) || !raw.point || typeof raw.point !== 'object') {
+      throw Object.assign(new Error('插入点位参数或快照版本无效，请刷新后重试。'), { statusCode: 400 })
+    }
+    if (this.restoring) throw Object.assign(new Error('配置正在批量更新，请核对后重新编辑。'), { statusCode: 409 })
+    let result!: { snapshot: GroupEditSnapshot; createdRegisterId: number; shifted: readonly PointAddressShift[] }
+    this.db.exec('BEGIN IMMEDIATE'); this.restoring = true
+    try {
+      const before = this.groupEditSnapshot(groupId)
+      if (before.revision !== raw.expectedRevision) throw Object.assign(new Error('分组、点位、告警或设备来源已变化，本次未插入。请刷新配置后重新核对。'), { statusCode: 409 })
+      const plan = planPointInsert(before, raw.point)
+      // Shift in descending address order to keep intermediate addresses cleanly ordered.
+      const shiftStmt = this.db.prepare('UPDATE registers SET start_address = ? WHERE id = ? AND group_id = ?')
+      for (const item of [...plan.shifts].sort((a, b) => b.fromAddress - a.fromAddress)) {
+        shiftStmt.run(item.toAddress, item.id, groupId)
+      }
+      const created = this.createRegister(
+        groupId,
+        before.group.objectId,
+        plan.newPoint.alias,
+        plan.newPoint.functionCode,
+        plan.newPoint.startAddress,
+        plan.newPoint.dataType,
+        {
+          unit: plan.newPoint.unit,
+          factor: plan.newPoint.factor,
+          offset: plan.newPoint.offset,
+          decimalPlaces: plan.newPoint.decimalPlaces,
+          enumJson: plan.newPoint.enumJson,
+        },
+      )
+      if (plan.groupChanged) {
+        this.db.prepare('UPDATE register_groups SET start_address = ?, quantity = ? WHERE id = ?').run(plan.groupAfter.startAddress, plan.groupAfter.quantity, groupId)
+      }
+      const snapshot = this.groupEditSnapshot(groupId)
+      result = { snapshot, createdRegisterId: created.id, shifted: plan.shifts }
+      this.db.exec('COMMIT')
+    } catch (error) {
+      try { this.db.exec('ROLLBACK') } catch (rollback) { throw this.rollbackFailure(error, rollback, '点位插入回滚失败，结果待核实，勿自动重试。') }
+      throw error
+    } finally { this.restoring = false }
+    const warnings: string[] = []
+    try { this.notify('group', groupId) } catch { warnings.push('点位已保存，但变更通知失败；请刷新核对，勿重复提交。') }
+    return { ...result, warnings }
+  }
+  deleteGroupPoint(groupId: number, request: unknown): { snapshot: GroupEditSnapshot; deletedRegisterId: number; deletedRuleIds: readonly number[]; shifted: readonly PointAddressShift[]; warnings: string[] } {
+    const raw = request as any
+    if (!Number.isSafeInteger(groupId) || groupId < 1 || !raw || typeof raw !== 'object' || Array.isArray(raw) || typeof raw.expectedRevision !== 'string' || !/^v1:[a-f0-9]{64}$/.test(raw.expectedRevision)) {
+      throw Object.assign(new Error('删除点位参数或快照版本无效，请刷新后重试。'), { statusCode: 400 })
+    }
+    if (this.restoring) throw Object.assign(new Error('配置正在批量更新，请核对后重新编辑。'), { statusCode: 409 })
+    let result!: { snapshot: GroupEditSnapshot; deletedRegisterId: number; deletedRuleIds: readonly number[]; shifted: readonly PointAddressShift[] }
+    this.db.exec('BEGIN IMMEDIATE'); this.restoring = true
+    try {
+      const before = this.groupEditSnapshot(groupId)
+      if (before.revision !== raw.expectedRevision) throw Object.assign(new Error('分组、点位、告警或设备来源已变化，本次未删除。请刷新配置后重新核对。'), { statusCode: 409 })
+      const plan = planPointDelete(before, { registerId: raw.registerId, mode: raw.mode })
+      if (!pointDeleteRulesAcknowledged(raw.confirmedRuleIds, plan.removeRuleIds)) {
+        throw Object.assign(new Error('请先核对并确认本次将一并删除的告警规则。'), { statusCode: 400 })
+      }
+      this.deleteRegister(plan.target.id)
+      const shiftStmt = this.db.prepare('UPDATE registers SET start_address = ? WHERE id = ? AND group_id = ?')
+      for (const item of [...plan.shifts].sort((a, b) => a.fromAddress - b.fromAddress)) {
+        shiftStmt.run(item.toAddress, item.id, groupId)
+      }
+      if (plan.groupChanged) {
+        this.db.prepare('UPDATE register_groups SET start_address = ?, quantity = ? WHERE id = ?').run(plan.groupAfter.startAddress, plan.groupAfter.quantity, groupId)
+      }
+      const snapshot = this.groupEditSnapshot(groupId)
+      result = { snapshot, deletedRegisterId: plan.target.id, deletedRuleIds: plan.removeRuleIds, shifted: plan.shifts }
+      this.db.exec('COMMIT')
+    } catch (error) {
+      try { this.db.exec('ROLLBACK') } catch (rollback) { throw this.rollbackFailure(error, rollback, '点位删除回滚失败，结果待核实，勿自动重试。') }
+      throw error
+    } finally { this.restoring = false }
+    const warnings: string[] = []
+    try { this.notify('group', groupId) } catch { warnings.push('点位已删除，但变更通知失败；请刷新核对，勿重复删除。') }
     return { ...result, warnings }
   }
   deleteGroup(id: number): void {

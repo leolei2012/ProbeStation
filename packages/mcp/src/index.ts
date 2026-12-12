@@ -6,7 +6,7 @@ import { decodeHistoricalSample, decodeLatestSample } from '../../core/src/histo
 import type { Context } from 'cordis'
 import z from 'schemastery'
 import http from 'node:http'
-import { randomUUID } from 'node:crypto'
+import { randomUUID, timingSafeEqual } from 'node:crypto'
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js'
 import { isInitializeRequest } from '@modelcontextprotocol/sdk/types.js'
@@ -35,10 +35,11 @@ function semanticOf(r: any) {
 export const name = 'mcp'
 export const inject = ['config', 'store', 'poller', 'ota', 'sink']
 
-export interface Config { host: string; port: number }
+export interface Config { host: string; port: number; authToken?: string | null }
 export const Config: z<Config> = z.object({
   host: z.string().default('0.0.0.0'),
   port: z.number().default(9091),
+  authToken: z.union([z.string(), z.const(null)]).default(null),
 })
 
 /** MCP 服务器：把 ProbeStation 能力暴露成 MCP 工具（streamable-http，独立端口）。 */
@@ -725,8 +726,25 @@ export function apply(ctx: Context, config: Config): void {
     return task
   }
 
+  const expectedToken = typeof config.authToken === 'string' && config.authToken.trim() ? config.authToken.trim() : null
+  const isAuthorized = (req: http.IncomingMessage): boolean => {
+    if (!expectedToken) return true
+    const header = typeof req.headers.authorization === 'string' ? req.headers.authorization.trim() : ''
+    const match = /^Bearer\s+(.+)$/i.exec(header)
+    if (!match) return false
+    const actual = Buffer.from(match[1], 'utf8')
+    const expect = Buffer.from(expectedToken, 'utf8')
+    return actual.length === expect.length && timingSafeEqual(actual, expect)
+  }
+
   const httpServer = http.createServer((req, res) => {
     if (closing) { res.statusCode = 503; res.end(); return }
+    if (!isAuthorized(req)) {
+      res.statusCode = 401
+      res.setHeader('Content-Type', 'application/json')
+      res.end(JSON.stringify({ jsonrpc: '2.0', error: { code: -32001, message: 'Unauthorized: valid Bearer token required' }, id: null }))
+      return
+    }
     const handle = (parsed?: unknown) => {
       if (closing) { res.statusCode = 503; res.end(); return }
       let createdTransport: StreamableHTTPServerTransport | undefined

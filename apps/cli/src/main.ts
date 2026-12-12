@@ -1,10 +1,11 @@
 import { assertPortsAvailable } from './startup'
 import { initializeLocalDemoMemoryIfEmpty } from './demo-memory'
 import { Context } from 'cordis'
+import { existsSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import ConsoleExporter from '@cordisjs/plugin-logger-console'
-import { DATA_DIR } from '@probebench/core'
+import { DATA_DIR, listLanAddresses, readRuntimeNetworkConfig, validateRuntimeNetworkConfig, type RuntimeNetworkConfig } from '@probebench/core'
 import * as configPlugin from '@probebench/config'
 import * as storePlugin from '@probebench/store'
 import * as modbusPlugin from '@probebench/modbus'
@@ -17,39 +18,135 @@ import * as mcpPlugin from '@probebench/mcp'
 import * as slavePlugin from '@probebench/slave'
 import * as otaPlugin from '@probebench/ota'
 
-try { await assertPortsAvailable([9090, 9091]) } catch (error) {
-  console.error(`[启动失败] ${(error as Error).message}`)
-  process.exit(1)
+const dataDir = DATA_DIR
+const entryDir = dirname(fileURLToPath(import.meta.url))
+const bundledWebDist = resolve(entryDir, 'web-dist')
+const workspaceWebDist = resolve(entryDir, '../../web/dist')
+const staticDir = process.env.PROBESTATION_STATIC_DIR
+  ? resolve(process.env.PROBESTATION_STATIC_DIR)
+  : (existsSync(workspaceWebDist) ? workspaceWebDist : bundledWebDist)
+const supervised = process.env.PROBESTATION_SUPERVISED === '1'
+
+function loadEffectiveRuntimeConfig(): RuntimeNetworkConfig {
+  const fileConfig = readRuntimeNetworkConfig(dataDir)
+  const overrides: Record<string, unknown> = {}
+  if (process.env.PROBESTATION_WEB_HOST) overrides.webHost = process.env.PROBESTATION_WEB_HOST
+  if (process.env.PROBESTATION_WEB_PORT) overrides.webPort = Number(process.env.PROBESTATION_WEB_PORT)
+  if (process.env.PROBESTATION_MCP_HOST) overrides.mcpHost = process.env.PROBESTATION_MCP_HOST
+  if (process.env.PROBESTATION_MCP_PORT) overrides.mcpPort = Number(process.env.PROBESTATION_MCP_PORT)
+  if (process.env.PROBESTATION_SLAVE_PORT) overrides.slavePort = Number(process.env.PROBESTATION_SLAVE_PORT)
+  return Object.keys(overrides).length ? validateRuntimeNetworkConfig(overrides, fileConfig) : fileConfig
 }
 
-const ctx = new Context()
-// 单一数据目录（已去除工作区抽象）：config.db / poll.duckdb / firmware 都固定在此。
-const dataDir = DATA_DIR
-// 前端静态目录用源码位置解析成绝对路径，避免 cwd 不同（npm run dev 时 cwd=apps/cli）导致 404
-const staticDir = resolve(dirname(fileURLToPath(import.meta.url)), '../../web/dist')
-await ctx.plugin(ConsoleExporter)
-await ctx.plugin(configPlugin, { dbPath: join(dataDir, 'config.db') })
-await ctx.plugin(storePlugin, { dbPath: join(dataDir, 'poll.duckdb'), flushIntervalMs: 2000, flushBatchSize: 500 })
-await ctx.plugin(modbusPlugin, { defaultTimeoutMs: 3000, defaultUnitId: 1 })
-await ctx.plugin(sinkPlugin)
-await ctx.plugin(rulePlugin)
-await ctx.plugin(importerPlugin)
-await ctx.plugin(otaPlugin, { dataDir })
-await ctx.plugin(mcpPlugin)
-await ctx.plugin(slavePlugin, { port: 8502, holdingSize: 5000 })
-await ctx.plugin(pollerPlugin, { pollIntervalMs: 1000 })
-// api 依赖 store/poller/sink/importer/ota 等服务，须在上述 provider 之后注册，
-// 否则 api.apply 同步捕获这些 ctx 服务时会是 undefined（会令其端点如导出/点表 404/报错）。
-await ctx.plugin(apiPlugin, { host: '0.0.0.0', port: 9090, staticDir, dataDir })
+let activeCtx: Context | null = null
+let stopping = false
+let restarting = false
 
-// Empty configurations stay empty: initialize local memory without inventing polling targets.
-const cfg = ctx.get('config', false)
-const slave = ctx.get('slave', false)
-initializeLocalDemoMemoryIfEmpty(cfg, slave)
-// Values remain editable in the slave simulator; no timer overwrites manual edits.
+async function stopActiveContext() {
+  const current = activeCtx
+  activeCtx = null
+  if (!current) return
+  try { await current.stop() } catch (error) { console.error('[停止警告]', error) }
+}
 
-// start polling + listen
-ctx.get('poller', false).startAll()
-const app = ctx.get('api', false)
-await app.listen({ host: '0.0.0.0', port: 9090 })
-console.log('ProbeStation running at http://localhost:9090')
+async function shutdown(code = 0) {
+  if (stopping) return
+  stopping = true
+  await stopActiveContext()
+  process.exit(code)
+}
+
+async function startServer(): Promise<void> {
+  const runtimeConfig = loadEffectiveRuntimeConfig()
+  const ports = [runtimeConfig.webPort, ...(runtimeConfig.mcpEnabled ? [runtimeConfig.mcpPort] : [])]
+  await assertPortsAvailable(ports)
+
+  const ctx = new Context()
+  activeCtx = ctx
+
+  await ctx.plugin(ConsoleExporter)
+  await ctx.plugin(configPlugin, { dbPath: join(dataDir, 'config.db') })
+  await ctx.plugin(storePlugin, { dbPath: join(dataDir, 'poll.duckdb'), flushIntervalMs: 2000, flushBatchSize: 500 })
+  await ctx.plugin(modbusPlugin, { defaultTimeoutMs: 3000, defaultUnitId: 1 })
+  await ctx.plugin(sinkPlugin)
+  await ctx.plugin(rulePlugin)
+  await ctx.plugin(importerPlugin)
+  await ctx.plugin(otaPlugin, { dataDir })
+  if (runtimeConfig.mcpEnabled) {
+    await ctx.plugin(mcpPlugin, {
+      host: runtimeConfig.mcpHost,
+      port: runtimeConfig.mcpPort,
+      authToken: runtimeConfig.mcpAuthToken,
+    })
+  }
+  await ctx.plugin(slavePlugin, { port: runtimeConfig.slavePort, holdingSize: 5000 })
+  await ctx.plugin(pollerPlugin, { pollIntervalMs: 1000 })
+
+  const handleRestart = () => {
+    if (stopping || restarting) return
+    restarting = true
+    if (supervised) {
+      // Desktop host (Tauri) intercepts exit code 75, restarts sidecar, and navigates WebView2 to the new port.
+      void shutdown(75)
+      return
+    }
+    void (async () => {
+      try {
+        console.log('[重启服务] 正在按新网络配置重启后台服务…')
+        await stopActiveContext()
+        await startServer()
+      } catch (error) {
+        console.error(`[重启失败] ${(error as Error).message}`)
+        process.exit(1)
+      } finally {
+        restarting = false
+      }
+    })()
+  }
+
+  await ctx.plugin(apiPlugin, {
+    host: runtimeConfig.webHost,
+    port: runtimeConfig.webPort,
+    staticDir,
+    dataDir,
+    runtimeConfig,
+    onRestartRequested: handleRestart,
+  })
+
+  const cfg = ctx.get('config', false)
+  const slave = ctx.get('slave', false)
+  initializeLocalDemoMemoryIfEmpty(cfg, slave)
+
+  ctx.get('poller', false).startAll()
+  const app = ctx.get('api', false)
+  await app.listen({ host: runtimeConfig.webHost, port: runtimeConfig.webPort })
+  console.log(`ProbeStation running at http://localhost:${runtimeConfig.webPort}`)
+  // Machine-readable readiness line for Tauri desktop host.
+  console.log('PROBESTATION_READY ' + JSON.stringify({
+    webHost: runtimeConfig.webHost,
+    webPort: runtimeConfig.webPort,
+    mcpEnabled: runtimeConfig.mcpEnabled,
+    mcpHost: runtimeConfig.mcpHost,
+    mcpPort: runtimeConfig.mcpPort,
+    slavePort: runtimeConfig.slavePort,
+    lanAddresses: listLanAddresses(),
+    dataDir,
+  }))
+}
+
+for (const signal of ['SIGINT', 'SIGTERM'] as const) {
+  process.on(signal, () => { void shutdown(0) })
+}
+if (process.env.PROBESTATION_PARENT_WATCH === '1') {
+  process.stdin.resume()
+  process.stdin.on('end', () => { void shutdown(0) })
+  process.stdin.on('close', () => { void shutdown(0) })
+}
+
+try {
+  await startServer()
+} catch (error) {
+  console.error(`[启动失败] ${(error as Error).message}`)
+  await stopActiveContext()
+  process.exit(1)
+}

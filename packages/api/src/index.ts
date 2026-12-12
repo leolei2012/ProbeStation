@@ -29,17 +29,28 @@ import { registerDeviceSettings } from './device-settings.ts'
 import { registerGroupSettings } from './group-settings.ts'
 import { registerActivationSettings } from './activation-settings.ts'
 import { registerReadiness } from './readiness.ts'
+import { registerNetworkSettings } from './network-settings.ts'
+import { DEFAULT_RUNTIME_NETWORK_CONFIG, type RuntimeNetworkConfig } from '../../core/src/runtime-config.ts'
 import { registerResourceCleanup } from '../../core/src/resource-close.ts'
 
 export const name = 'api'
 export const inject = ['config', 'store', 'poller', 'sink', 'importer', 'ota']
 
-export interface Config { host: string; port: number; staticDir?: string; dataDir?: string }
+export interface Config {
+  host: string
+  port: number
+  staticDir?: string
+  dataDir?: string
+  runtimeConfig?: RuntimeNetworkConfig
+  onRestartRequested?: (next: RuntimeNetworkConfig) => void
+}
 export const Config: z<Config> = z.object({
   host: z.string().default('0.0.0.0'),
   port: z.number().default(9090),
   staticDir: z.string(),
   dataDir: z.string().default('data'),
+  runtimeConfig: z.any(),
+  onRestartRequested: z.any(),
 })
 
 /** REST + WebSocket API over Fastify, mirroring the legacy Monitor endpoints. */
@@ -89,6 +100,15 @@ export function apply(ctx: Context, config: Config): void {
     fastify.get('/health', async () => ({ status: 'ok', version: '0.1.0' }))
     registerReadiness(fastify, () => !disposed && typeof store?.getSamplePersistenceStatus === 'function' ? store : undefined,
       () => !disposed && typeof cfg?.getConfigurationReadinessStatus === 'function' ? cfg : undefined)
+    registerNetworkSettings(fastify, {
+      dataDir,
+      activeConfig: config.runtimeConfig ?? {
+        ...DEFAULT_RUNTIME_NETWORK_CONFIG,
+        webHost: config.host === '127.0.0.1' ? '127.0.0.1' : '0.0.0.0',
+        webPort: config.port,
+      },
+      onRestartRequested: config.onRestartRequested,
+    })
     registerRecordingAttention(fastify, () => ctx.get('mcp', false) as any)
     registerPersistenceStatus(fastify, () => typeof store?.getSamplePersistenceStatus === 'function' ? store : undefined)
     registerSerialPorts(fastify)
@@ -138,6 +158,31 @@ export function apply(ctx: Context, config: Config): void {
         slaveId: b.slaveId, pollIntervalMs: b.pollIntervalMs, timeoutMs: b.timeoutMs, dataRetainSeconds: b.dataRetainSeconds,
       })
       await ctx.get('deviceSlaves', false)?.sync(); return device
+    })
+    fastify.get('/api/monitor_objects/:id/clone-preview', async (req: any, reply: any) => {
+      try { return cfg.getObjectClonePreview(Number((req.params as any).id)) }
+      catch (error: any) { return reply.code([400, 404, 409].includes(error?.statusCode) ? error.statusCode : 500).send({ error: error?.message ?? '读取复制预览失败。' }) }
+    })
+    fastify.post('/api/monitor_objects/:id/clone', async (req: any, reply: any) => {
+      const state = cfg.getConfigurationReadinessStatus?.()
+      if (state?.version === 1 && state.phase === 'quarantined' && state.failure === 'connection-quarantined') return reply.code(503).send({ error: '配置连接已隔离，本次复制未执行。请管理员核查并恢复，勿重复提交；之前请求结果仍须单独核实。', version: 1, code: 'CONFIG_WRITE_NOT_STARTED', outcome: 'not-applied' })
+      try {
+        const result = cfg.cloneObject(Number((req.params as any).id), req.body)
+        await ctx.get('deviceSlaves', false)?.sync()
+        return result
+      } catch (error: any) {
+        return reply.code([400, 404, 409].includes(error?.statusCode) ? error.statusCode : 500).send({ error: [400, 404, 409].includes(error?.statusCode) ? error.message : '复制设备结果待核实，请核对设备列表，勿重复提交。' })
+      }
+    })
+    fastify.get('/api/monitor_objects/:id/dashboard', async (req: any, reply: any) => {
+      try { return { layout: cfg.getDashboardLayout(Number((req.params as any).id)) } }
+      catch (error: any) { return reply.code([400, 404].includes(error?.statusCode) ? error.statusCode : 500).send({ error: error?.message ?? '读取看板布局失败。' }) }
+    })
+    fastify.put('/api/monitor_objects/:id/dashboard', async (req: any, reply: any) => {
+      const state = cfg.getConfigurationReadinessStatus?.()
+      if (state?.version === 1 && state.phase === 'quarantined' && state.failure === 'connection-quarantined') return reply.code(503).send({ error: '配置连接已隔离，看板保存未执行。', version: 1, code: 'CONFIG_WRITE_NOT_STARTED', outcome: 'not-applied' })
+      try { return { layout: cfg.saveDashboardLayout(Number((req.params as any).id), req.body) } }
+      catch (error: any) { return reply.code([400, 404].includes(error?.statusCode) ? error.statusCode : 500).send({ error: error?.message ?? '保存看板布局失败。' }) }
     })
     fastify.put('/api/monitor_objects/:id', async (req: any) => {
       const id = Number((req.params as any).id)
@@ -289,7 +334,7 @@ export function apply(ctx: Context, config: Config): void {
     })
 
     // ── Export ─────────────────────────────────────────────
-    registerHistoryExport(fastify, sink)
+    registerHistoryExport(fastify, sink, { dataDir })
 
     // ── Data ────────────────────────────────────────────────
     fastify.get('/api/monitor_objects/:id/latest', async (req: any) => store.getLatestByObjectAll(Number((req.params as any).id)))
@@ -336,9 +381,21 @@ export function apply(ctx: Context, config: Config): void {
 
     fastify.addHook('onClose', async () => { closeSockets() })
 
-    // ── 前端静态托管 ────────────────────────────────────────
+    // ── 前端静态托管（index.html 禁用旧缓存，带 hash 的 assets 长缓存）──
     if (config.staticDir && existsSync(config.staticDir)) {
-      await fastify.register(fastifyStatic, { root: resolve(config.staticDir) })
+      await fastify.register(fastifyStatic, {
+        root: resolve(config.staticDir),
+        cacheControl: false,
+        setHeaders: (res: any, filePath: string) => {
+          if (filePath.endsWith('index.html')) {
+            res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate')
+          } else if (filePath.includes('assets')) {
+            res.setHeader('Cache-Control', 'public, max-age=31536000, immutable')
+          } else {
+            res.setHeader('Cache-Control', 'no-cache')
+          }
+        },
+      })
       ctx.logger('api').info(`serving frontend from ${config.staticDir}`)
     }
   })
