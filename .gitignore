@@ -25,3 +25,10 @@ dsh-session-*.zip
 /NUL.css
 /NUL
 
+# Tauri 桌面端构建产物与打包暂存后端
+apps/desktop/src-tauri/target/
+apps/desktop/src-tauri/gen/
+apps/desktop/src-tauri/resources/backend/
+apps/desktop/dist-portable/
+
+

@@ -52,7 +52,11 @@
     "check": "npm run typecheck:web && npm run typecheck:services && npm run build:web && npm run check:web-bundle && npm test",
     "dev": "npm run dev --workspace @probebench/cli",
     "build:web": "npm run build --workspace @probebench/web",
-    "start": "npm run build:web && tsx apps/cli/src/main.ts"
+    "start": "npm run build:web && tsx apps/cli/src/main.ts",
+    "stage:desktop": "tsx scripts/stage-desktop-backend.ts",
+    "dev:desktop": "npm run build:web && cargo run --manifest-path apps/desktop/src-tauri/Cargo.toml",
+    "build:desktop": "tsx scripts/stage-desktop-backend.ts && npx --workspace @probebench/desktop tauri build",
+    "pack:desktop-portable": "tsx scripts/pack-desktop-portable.ts"
   },
   "devDependencies": {
     "typescript": "^5.5.0",

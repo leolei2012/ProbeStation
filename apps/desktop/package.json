@@ -1,0 +1,14 @@
+{
+  "name": "@probebench/desktop",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "stage": "tsx ../../scripts/stage-desktop-backend.ts",
+    "dev": "tauri dev",
+    "build": "tsx ../../scripts/stage-desktop-backend.ts && tauri build"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.5.0"
+  }
+}

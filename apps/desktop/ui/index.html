@@ -1,0 +1,290 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ProbeStation</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #131314;
+      --bar: #1a1b1e;
+      --surface: #1e1f22;
+      --border: #2e3035;
+      --text: #e3e3e3;
+      --muted: #9aa0a6;
+      --primary: #8ab4f8;
+      --primary-ink: #062e6f;
+      --primary-hover: #aecbfa;
+      --hover: rgba(255, 255, 255, 0.08);
+      --danger-bg: rgba(242, 139, 130, 0.14);
+      --danger-text: #f28b82;
+    }
+    @media (prefers-color-scheme: light) {
+      :root {
+        color-scheme: light;
+        --bg: #f8fafd;
+        --bar: #eef2f7;
+        --surface: #ffffff;
+        --border: #dde3ea;
+        --text: #1f1f1f;
+        --muted: #5f6368;
+        --primary: #1a73e8;
+        --primary-ink: #ffffff;
+        --primary-hover: #1557b0;
+        --hover: rgba(0, 0, 0, 0.06);
+        --danger-bg: #fce8e6;
+        --danger-text: #b3261e;
+      }
+    }
+    * { box-sizing: border-box; }
+    html, body { height: 100%; margin: 0; overflow: hidden; }
+    body {
+      display: flex;
+      flex-direction: column;
+      background: var(--bg);
+      color: var(--text);
+      font-family: "Segoe UI", "Microsoft YaHei UI", system-ui, -apple-system, sans-serif;
+      border: 1px solid var(--border);
+    }
+    .titlebar {
+      height: 36px;
+      flex-shrink: 0;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding-left: 12px;
+      background: var(--bar);
+      border-bottom: 1px solid var(--border);
+      user-select: none;
+    }
+    .tb-brand {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 12.5px;
+      font-weight: 500;
+      color: var(--muted);
+      pointer-events: none;
+    }
+    .tb-brand svg { width: 16px; height: 16px; }
+    .tb-controls {
+      display: flex;
+      align-items: stretch;
+      height: 100%;
+    }
+    .tb-btn {
+      width: 44px;
+      height: 100%;
+      border: 0;
+      border-radius: 0;
+      background: transparent;
+      color: var(--muted);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      padding: 0;
+    }
+    .tb-btn:hover { background: var(--hover); color: var(--text); }
+    .tb-btn.close:hover { background: #e81123; color: #fff; }
+    .tb-btn svg { width: 12px; height: 12px; }
+    .stage {
+      flex: 1;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 24px;
+    }
+    .card {
+      width: 100%;
+      max-width: 480px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 20px;
+      padding: 32px 28px;
+      box-shadow: 0 4px 20px rgba(0, 0, 0, 0.14);
+      text-align: center;
+    }
+    .logo {
+      width: 56px;
+      height: 56px;
+      margin: 0 auto 16px;
+      border-radius: 16px;
+      background: linear-gradient(145deg, #1a73e8, #0b57d0);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      box-shadow: 0 4px 12px rgba(26, 115, 232, 0.28);
+    }
+    .logo svg { width: 34px; height: 34px; }
+    h1 {
+      margin: 0 0 8px;
+      font-size: 20px;
+      font-weight: 600;
+      letter-spacing: -0.01em;
+    }
+    .sub {
+      margin: 0 0 22px;
+      font-size: 13.5px;
+      color: var(--muted);
+      line-height: 1.5;
+    }
+    .spinner {
+      width: 28px;
+      height: 28px;
+      margin: 0 auto 12px;
+      border: 3px solid rgba(138, 180, 248, 0.25);
+      border-top-color: var(--primary);
+      border-radius: 50%;
+      animation: spin 0.8s linear infinite;
+    }
+    @keyframes spin { to { transform: rotate(360deg); } }
+    .error-box {
+      display: none;
+      text-align: left;
+      background: var(--danger-bg);
+      color: var(--danger-text);
+      border-radius: 12px;
+      padding: 12px 14px;
+      font-size: 12.5px;
+      line-height: 1.55;
+      margin: 14px 0 18px;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+    .actions {
+      display: none;
+      gap: 10px;
+      justify-content: center;
+      flex-wrap: wrap;
+      margin-top: 8px;
+    }
+    .actions button {
+      border: 1px solid var(--border);
+      background: transparent;
+      color: var(--text);
+      border-radius: 999px;
+      padding: 8px 16px;
+      font-size: 13px;
+      font-weight: 500;
+      cursor: pointer;
+      transition: background 0.15s, border-color 0.15s;
+    }
+    .actions button:hover { background: var(--hover); }
+    .actions button.primary {
+      background: var(--primary);
+      border-color: var(--primary);
+      color: var(--primary-ink);
+    }
+    .actions button.primary:hover { background: var(--primary-hover); }
+    .meta {
+      margin-top: 20px;
+      font-size: 12px;
+      color: var(--muted);
+      word-break: break-all;
+    }
+  </style>
+</head>
+<body>
+  <header class="titlebar" id="titlebar" data-tauri-drag-region>
+    <div class="tb-brand">
+      <svg viewBox="0 0 24 24" fill="none">
+        <rect x="2" y="2" width="20" height="20" rx="6" fill="#1a73e8"/>
+        <path d="M5.5 13H8.5L10.3 7.8L12.7 16.5L15 10L16.5 13H18.8" stroke="#fff" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/>
+      </svg>
+      <span>ProbeStation</span>
+    </div>
+    <div class="tb-controls">
+      <button class="tb-btn" id="winMin" type="button" aria-label="最小化" title="最小化">
+        <svg viewBox="0 0 12 12"><path d="M2 6h8" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/></svg>
+      </button>
+      <button class="tb-btn" id="winMax" type="button" aria-label="最大化" title="最大化">
+        <svg viewBox="0 0 12 12"><rect x="2.2" y="2.2" width="7.6" height="7.6" rx="1" fill="none" stroke="currentColor" stroke-width="1.2"/></svg>
+      </button>
+      <button class="tb-btn close" id="winClose" type="button" aria-label="关闭" title="最小化到托盘">
+        <svg viewBox="0 0 12 12"><path d="M2.5 2.5l7 7M9.5 2.5l-7 7" stroke="currentColor" stroke-width="1.25" stroke-linecap="round"/></svg>
+      </button>
+    </div>
+  </header>
+  <main class="stage">
+    <div class="card">
+      <div class="logo" aria-hidden="true">
+        <svg viewBox="0 0 36 36" fill="none">
+          <path d="M5 20H11L14.5 10L18.5 26L23 13.5L26 20H31" stroke="#fff" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"/>
+          <circle cx="31" cy="20" r="2.2" fill="#fff"/>
+        </svg>
+      </div>
+      <h1>ProbeStation</h1>
+      <div id="spinner" class="spinner"></div>
+      <p id="status" class="sub">正在启动本地采集引擎、Web 面板与 MCP 服务…</p>
+      <div id="errorBox" class="error-box"></div>
+      <div id="actions" class="actions">
+        <button id="btnRetry" class="primary" type="button">重试启动</button>
+        <button id="btnReset" type="button">恢复默认端口并重启</button>
+        <button id="btnDataDir" type="button">打开数据目录</button>
+      </div>
+      <div id="meta" class="meta"></div>
+    </div>
+  </main>
+  <script>
+    const statusEl = document.getElementById('status')
+    const spinnerEl = document.getElementById('spinner')
+    const errorBox = document.getElementById('errorBox')
+    const actionsEl = document.getElementById('actions')
+    const metaEl = document.getElementById('meta')
+
+    function render(state) {
+      if (!state) return
+      if (state.dataDir) metaEl.textContent = '数据目录：' + state.dataDir
+      if (state.error) {
+        spinnerEl.style.display = 'none'
+        statusEl.textContent = '本地后台服务未能启动'
+        errorBox.textContent = state.error
+        errorBox.style.display = 'block'
+        actionsEl.style.display = 'flex'
+      } else if (state.ready && state.webPort) {
+        spinnerEl.style.display = 'block'
+        errorBox.style.display = 'none'
+        actionsEl.style.display = 'none'
+        statusEl.textContent = '服务已就绪（端口 ' + state.webPort + '），正在进入主界面…'
+      } else {
+        spinnerEl.style.display = 'block'
+        errorBox.style.display = 'none'
+        actionsEl.style.display = 'none'
+        statusEl.textContent = state.message || '正在启动本地采集引擎、Web 面板与 MCP 服务…'
+      }
+    }
+
+    const tauri = window.__TAURI__
+    if (tauri && tauri.window) {
+      const win = tauri.window.getCurrentWindow()
+      const bar = document.getElementById('titlebar')
+      bar.addEventListener('mousedown', (e) => {
+        if (e.button === 0 && !e.target.closest('button')) {
+          if (e.detail === 2) win.toggleMaximize().catch(() => {})
+          else win.startDragging().catch(() => {})
+        }
+      })
+      document.getElementById('winMin').addEventListener('click', () => win.minimize().catch(() => {}))
+      document.getElementById('winMax').addEventListener('click', () => win.toggleMaximize().catch(() => {}))
+      document.getElementById('winClose').addEventListener('click', () => win.close().catch(() => {}))
+    }
+    if (tauri && tauri.core && tauri.event) {
+      tauri.event.listen('backend-status', (ev) => render(ev.payload))
+      tauri.core.invoke('get_backend_status').then(render).catch(() => {})
+      document.getElementById('btnRetry').addEventListener('click', () => {
+        render({ message: '正在重新启动后台服务…' })
+        tauri.core.invoke('retry_backend').catch((e) => render({ error: String(e) }))
+      })
+      document.getElementById('btnReset').addEventListener('click', () => {
+        render({ message: '正在恢复默认端口（Web 9090 / MCP 9091 / 模拟从站 8502）并重启…' })
+        tauri.core.invoke('reset_network_config').catch((e) => render({ error: String(e) }))
+      })
+      document.getElementById('btnDataDir').addEventListener('click', () => {
+        tauri.core.invoke('open_data_dir').catch(() => {})
+      })
+    }
+  </script>
+</body>
+</html>
