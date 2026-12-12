@@ -40,6 +40,7 @@ tests.push('oscilloscope')
 tests.push('device-clone')
 tests.push('runtime-network')
 tests.push('local-export')
+tests.push('modbus-schedule')
 const cli = fileURLToPath(import.meta.resolve('tsx/cli'))
 const root = fileURLToPath(new URL('../', import.meta.url))
 for (const name of tests) {

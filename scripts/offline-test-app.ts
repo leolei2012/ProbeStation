@@ -107,6 +107,7 @@ export async function createOfflineTestApp() {
     catch (error: any) { return reply.code([400, 404, 409].includes(error?.statusCode) ? error.statusCode : 500).send({ error: error?.message ?? '读取失败' }) }
   })
   app.get('/api/groups/:id/registers', req => cfg.listRegisters(Number((req.params as any).id)))
+  app.get('/api/monitor_objects/:id/modbus-schedule', req => cfg.getObjectModbusSchedule(Number((req.params as any).id)))
   app.get('/api/monitor_objects/:id/latest', () => ({}))
   app.get('/api/monitor_objects/:id/slaves', () => [])
   app.get('/api/rules', () => [])

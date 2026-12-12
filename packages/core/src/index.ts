@@ -36,6 +36,7 @@ export * from './history-integrity.ts'
 export * from './history-export-policy.ts'
 export * from './history-curve-plan.ts'
 export * from './runtime-config.ts'
+export * from './modbus-schedule.ts'
 
 export function apply(ctx: Context, config: Config): void {
   ctx.logger('core').info(

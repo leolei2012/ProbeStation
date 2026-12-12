@@ -4,6 +4,7 @@ import { DeferredRegisterWrite } from './DeferredRegisterWrite'
 import { DeferredFirmwareView } from './DeferredFirmwareView'
 import { DeferredDashboardView } from './DeferredDashboardView'
 import { DeferredPointTableAdmin } from './DeferredPointTableAdmin'
+import { DeferredModbusSchedulePanel } from './DeferredModbusSchedulePanel'
 import { registerWriteSource } from '../../../packages/core/src/guarded-register-write'
 import { RetainedDraftNotice } from './RetainedDraftNotice'
 import { bindBeforeUnload } from './before-unload'
@@ -964,7 +965,7 @@ function DeviceView({ drafts, onLeaveDrafts, onNavigate, configurationReady, dev
   useEffect(() => { if (target) setTab(target.view === 'history' ? 2 : target.view === 'diagnostics' && device.mode !== 'slave' ? 3 : 0) }, [target?.token])
   const [showEdit, setShowEdit] = useState(false)
   const registers = useMemo(() => withRegisterSources(groups.flatMap(g => g.registers), groups, device), [groups, device.mode, device.slaveId])
-  useEffect(() => { if (device.mode === 'slave') setTab(current => current === 3 || current === 4 ? 0 : current) }, [device.mode])
+  useEffect(() => { if (device.mode === 'slave') setTab(current => current === 3 || current === 4 || current === 8 ? 0 : current) }, [device.mode])
   const pointCheckContext = useMemo(() => JSON.stringify([device.id, device.mode, device.slaveId, groups]), [device.id, device.mode, device.slaveId, groups])
   const pointCheckLabels = useMemo(() => buildPointLabels(registers, groups, t, device.mode === 'slave' ? device.slaveId : undefined), [registers, groups, t, device.mode, device.slaveId])
   const now = useNow()
@@ -972,7 +973,7 @@ function DeviceView({ drafts, onLeaveDrafts, onNavigate, configurationReady, dev
   const times = groups.flatMap(g => g.registers.map(r => sampleTime(sourceSample(latest, device.id, areaForFunctionCode(g.functionCode), r.startAddress, device.mode === 'slave' ? device.slaveId : g.slaveId)))).filter((v): v is number => v !== null)
   const lastSample = times.length ? Math.max(...times) : null
   const age = sampleAgeSeconds(lastSample, now)
-  const isAdminTab = tab === 7 || tab === 3 || tab === 4 || tab === 5
+  const isAdminTab = tab === 7 || tab === 8 || tab === 3 || tab === 4 || tab === 5
   return (
     <div className="device-view">
       <section className="device-header-card">
@@ -1001,6 +1002,7 @@ function DeviceView({ drafts, onLeaveDrafts, onNavigate, configurationReady, dev
         <div className="admin-subnav" role="tablist" aria-label={t('tabAdmin')}>
           <div className="admin-subnav-tabs">
             <button type="button" className={'admin-pill' + (tab === 7 ? ' active' : '')} onClick={() => { if (tab !== 7) setTab(7) }}>{t('adminPoints')}</button>
+            {device.mode !== 'slave' && <button type="button" className={'admin-pill' + (tab === 8 ? ' active' : '')} onClick={() => { if (tab === 7 && onLeaveDrafts?.('live') === false) return; setTab(8) }}>{t('cancel') === 'Cancel' ? 'Timing & Polling' : '通信时序与轮询'}</button>}
             {device.mode !== 'slave' && <button type="button" className={'admin-pill' + (tab === 3 ? ' active' : '')} onClick={() => { if (tab === 7 && onLeaveDrafts?.('live') === false) return; setTab(3) }}>{t('tabRaw')}</button>}
             {device.mode !== 'slave' && <button type="button" className={'admin-pill' + (tab === 4 ? ' active' : '')} onClick={() => { if (tab === 7 && onLeaveDrafts?.('live') === false) return; setTab(4) }}>{t('tabFirmware')}</button>}
             <button type="button" className={'admin-pill' + (tab === 5 ? ' active' : '')} onClick={() => { if (tab === 7 && onLeaveDrafts?.('live') === false) return; setTab(5) }}>{t('pointCheckTab')}</button>
@@ -1014,6 +1016,7 @@ function DeviceView({ drafts, onLeaveDrafts, onNavigate, configurationReady, dev
       )}
       {tab === 0 && <LiveTable configurationReady={configurationReady && deviceListReady} draftScope={draftScope} t={t} device={device} groups={groups} latest={latest} groupErrors={groupErrors} now={now} threshold={threshold} onRefresh={() => onRefresh(device.id)} />}
       {tab === 7 && <DeferredPointTableAdmin configurationReady={configurationReady && deviceListReady} draftScope={draftScope} t={t} device={device} groups={groups} latest={latest} groupErrors={groupErrors} now={now} threshold={threshold} onRefresh={() => onRefresh(device.id)} />}
+      {tab === 8 && device.mode !== 'slave' && <DeferredModbusSchedulePanel deviceId={device.id} english={t('cancel') === 'Cancel'} onSaved={() => onRefresh(device.id)} />}
       {tab === 6 && <DeferredDashboardView device={device} groups={groups} latest={latest} groupErrors={groupErrors} now={now} threshold={threshold} english={t('cancel') === 'Cancel'} />}
       {tab === 2 && <HistoryView navigation={historyNavigation.current} memory={queryMemory.current} configurationReady={configurationReady} target={target} t={t} device={device} groups={groups} registers={registers} />}
       {tab === 3 && device.mode !== 'slave' && <RawDataView t={t} device={device} />}

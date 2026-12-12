@@ -8,6 +8,7 @@ import { diagnosticsCleanupTarget } from '../../core/src/diagnostics-cleanup.ts'
 import { DiagnosticsCleanup } from './diagnostics-cleanup.ts'
 import type { BoundOtaPlan, GuardedWritePlan } from '../../core/src/guarded-register-write.ts'
 import type { BoundWriteOutcome } from '../../modbus/src/bound-write.ts'
+import { effectiveFrameGapMs, extractModbusTiming, isRetryableModbusReadError, rtuT35Ms, sortGroupsForPolling } from '../../core/src/modbus-schedule.ts'
 
 export const name = 'poller'
 export const inject = ['config', 'modbus', 'store']
@@ -45,7 +46,12 @@ class PollingEngine {
     let accepted = false
     return this.useBoundChannel<BoundWriteOutcome>(plan.channel, plan.source.device, plan.timeoutMs, valid =>
       this.ctx.modbus.executeBoundWrite(plan, (send: () => void) => accept(() => { accepted = true; send() }), valid)
-    ).catch(error => ({ state: accepted ? 'unknown' : 'not-sent', message: (accepted ? '通道异常，无法确认写入结果：' : '发送前通道处理失败，本次未发送：') + String(error) }))
+    ).then(outcome => {
+      if (outcome.state === 'acknowledged') {
+        this.schedulePriorityReadback(plan.source.device.id, [plan.source.group.id])
+      }
+      return outcome
+    }).catch(error => ({ state: accepted ? 'unknown' : 'not-sent', message: (accepted ? '通道异常，无法确认写入结果：' : '发送前通道处理失败，本次未发送：') + String(error) }))
   }
   useBoundOtaChannel(plan: BoundOtaPlan, exchange: (valid: () => boolean) => Promise<void>) {
     return this.useBoundChannel(plan.channel, plan.device, Math.max(100, Math.min(60000, plan.device.timeoutMs || 3000)), exchange)
@@ -114,11 +120,14 @@ class PollingEngine {
   private readFailCount = new Map<string, number>() // driverKey -> 连续读失败次数（累计用于自动重建）
   private lastAutoResetAt = new Map<string, number>() // driverKey -> 最近一次自动重建时间戳（冷却期内不重复重建）
 
-  // 内存缓存 + 到期队列 + round-robin
+  // 内存缓存 + 到期队列 + 分组优先级/独立周期调度
   private devices: any[] = []
   private groupsByDevice = new Map<number, any[]>()
-  private cursor = new Map<number, number>() // deviceId -> 下一个要读的分组下标
-  private nextAt = new Map<number, number>() // deviceId -> 下次到期时间（epoch ms）
+  private cursor = new Map<number, number>() // deviceId -> 步进模式游标
+  private nextAt = new Map<number, number>() // deviceId -> 下次允许发帧的最早时间（epoch ms）
+  private groupNextAt = new Map<number, number>() // groupId -> 分组下次到期时间（epoch ms）
+  private priorityReadback = new Set<number>() // groupId -> 写成功后优先立即回读
+  private rtuLastBusEndAt = new Map<string, number>() // serialPath -> 最近一帧结束时间戳（用于强制 T3.5 静默）
   private writeLocks = new Set<string>() // driverKey 正在写（写时停读）
   private inflight = new Map<string, number>() // driverKey -> 在途读计数
   private lifecycle = Symbol()
@@ -181,7 +190,7 @@ class PollingEngine {
   quiesce(): void {
     this.running = false
     this.lifecycle = Symbol(); this.driverSlots.clear()
-    this.nextAt.clear(); this.pollJobs.clear()
+    this.nextAt.clear(); this.groupNextAt.clear(); this.priorityReadback.clear(); this.pollJobs.clear()
     if (this.timer) { clearTimeout(this.timer); this.timer = undefined }
     if (this.watchdogTimer) { clearInterval(this.watchdogTimer); this.watchdogTimer = undefined }
   }
@@ -211,11 +220,19 @@ class PollingEngine {
     for (const before of this.devices) if (!objs.some((o: any) => o.id === before.id)) this.markDisconnected(before.id)
     this.devices = objs
     const next = new Map<number, any[]>()
-    for (const o of objs) next.set(o.id, this.ctx.config.listGroups(o.id).filter((g: any) => g.isActive))
+    const activeGroupIds = new Set<number>()
+    for (const o of objs) {
+      const sorted = sortGroupsForPolling(this.ctx.config.listGroups(o.id).filter((g: any) => g.isActive))
+      next.set(o.id, sorted)
+      for (const g of sorted) activeGroupIds.add(g.id)
+    }
     this.groupsByDevice = next
     const now = Date.now()
     for (const id of [...this.nextAt.keys()]) if (!next.has(id)) this.nextAt.delete(id)
     for (const id of [...this.cursor.keys()]) if (!next.has(id)) this.cursor.delete(id)
+    for (const gid of [...this.groupNextAt.keys()]) if (!activeGroupIds.has(gid)) this.groupNextAt.delete(gid)
+    for (const gid of [...this.priorityReadback]) if (!activeGroupIds.has(gid)) this.priorityReadback.delete(gid)
+    for (const gid of activeGroupIds) if (this.groupNextAt.get(gid) == null) this.groupNextAt.set(gid, now)
     for (const o of objs) {
       if (this.nextAt.get(o.id) == null) this.nextAt.set(o.id, now)
       if (this.cursor.get(o.id) == null) this.cursor.set(o.id, 0)
@@ -223,6 +240,61 @@ class PollingEngine {
     }
     this.releaseUnusedRtuDrivers() // 停用/删除后立即释放不再使用的串口
     if (this.running) this.schedule()
+  }
+
+  /** 写成功后把目标分组推入最高优先回读队列，立即刷新界面读数。 */
+  private schedulePriorityReadback(objectId: number, groupIds: number[]): void {
+    const fresh = this.ctx.config.getObject?.(objectId)
+    if (!fresh || fresh.mode === 'slave' || fresh.isActive !== 1) return
+    if (fresh.readbackAfterWrite === 0 || fresh.readbackAfterWrite === false) return
+    let queued = false
+    for (const gid of groupIds) {
+      if (!Number.isInteger(gid) || gid < 1) continue
+      this.priorityReadback.add(gid)
+      this.groupNextAt.set(gid, 0)
+      queued = true
+    }
+    if (queued) {
+      if (this.nextAt.get(objectId) !== Infinity) this.nextAt.set(objectId, 0)
+      if (this.running) this.schedule()
+    }
+  }
+
+  private deviceNextDueAt(d: any, gs: any[], now: number): number {
+    const deviceGate = this.nextAt.get(d.id) ?? now
+    if (deviceGate === Infinity) return Infinity
+    if (gs.some(g => this.priorityReadback.has(g.id))) return Math.max(deviceGate, 0)
+    const mode = d.pollMode === 'step' ? 'step' : 'cycle'
+    if (mode === 'step') return deviceGate
+    let earliestGroup = Infinity
+    for (const g of gs) {
+      const gat = this.groupNextAt.get(g.id) ?? now
+      if (gat < earliestGroup) earliestGroup = gat
+    }
+    return Math.max(deviceGate, earliestGroup)
+  }
+
+  private pickNextGroup(d: any, gs: any[], now: number): any {
+    // 1) 写后优先回读永远最高优先（按分组优先级/顺序排列）
+    for (const g of gs) {
+      if (this.priorityReadback.has(g.id)) {
+        this.priorityReadback.delete(g.id)
+        return g
+      }
+    }
+    const mode = d.pollMode === 'step' ? 'step' : 'cycle'
+    if (mode === 'cycle') {
+      // 2) 整轮/独立周期模式：在所有已到期分组中，按优先级 (1高->3低) -> 自定义顺序 -> 最早到期 挑选
+      let chosen: any = null
+      for (const g of gs) {
+        const dueAt = this.groupNextAt.get(g.id) ?? 0
+        if (dueAt <= now) { chosen = g; break }
+      }
+      if (chosen) return chosen
+    }
+    const idx = this.cursor.get(d.id) ?? 0
+    this.cursor.set(d.id, (idx + 1) % gs.length)
+    return gs[idx % gs.length]
   }
 
   /** 到期队列：只在最早到期的设备需要读时唤醒。 */
@@ -236,14 +308,14 @@ class PollingEngine {
       if (this.writeLocks.has(this.driverKey(d)) || this.boundWrites.has(this.boundChannel(d))) continue
       const gs = this.groupsByDevice.get(d.id)
       if (!gs || gs.length === 0) continue
-      const at = this.nextAt.get(d.id) ?? now
+      const at = this.deviceNextDueAt(d, gs, now)
       if (at < next) next = at
     }
     const delay = next === Infinity ? 1000 : Math.max(0, next - now)
     this.timer = setTimeout(() => { this.timer = undefined; this.tick() }, delay)
   }
 
-  /** 到期后：挑最早到期且未在途/未锁/未冷却的设备，读它的下一个分组（round-robin）。 */
+  /** 到期后：挑最早到期且未在途/未锁/未冷却的设备，读它的下一个分组。 */
   private tick(): void {
     if (!this.running) return
     const now = Date.now()
@@ -254,10 +326,11 @@ class PollingEngine {
       if (this.writeLocks.has(this.driverKey(d)) || this.boundWrites.has(this.boundChannel(d))) continue
       const key = this.driverKey(d)
       const cd = this.connectCooldown.get(key)
-      if (cd != null && now - cd < this.config.connectRetryMs) continue
+      const retryCooldown = d.connectRetryMs ?? this.config.connectRetryMs
+      if (cd != null && now - cd < retryCooldown) continue
       const gs = this.groupsByDevice.get(d.id)
       if (!gs || gs.length === 0) continue
-      const at = this.nextAt.get(d.id) ?? now
+      const at = this.deviceNextDueAt(d, gs, now)
       if (at <= now && at < dueAt) { due = d; dueAt = at }
     }
     if (due) void this.pollNextGroup(due).catch((e) => this.logPollError(due, e))
@@ -265,12 +338,11 @@ class PollingEngine {
     this.schedule()
   }
 
-  /** 读该设备的下一个分组（round-robin），完成后重排到期队列。 */
+  /** 读该设备的下一个分组（支持整轮周期/独立分组频率/写后优先回读/RTU T3.5 保护），完成后重排到期队列。 */
   private async pollNextGroup(d: any): Promise<void> {
     const gs = this.groupsByDevice.get(d.id)
     if (!gs || gs.length === 0) return
-    const idx = this.cursor.get(d.id) ?? 0
-    const g = gs[idx % gs.length]
+    const g = this.pickNextGroup(d, gs, Date.now())
     const lifecycle = this.lifecycle
     const deferInvalid = () => {
       if (lifecycle === this.lifecycle && this.nextAt.get(d.id) !== Infinity) this.nextAt.set(d.id, Date.now() + Math.max(1, d.pollIntervalMs ?? this.config.pollIntervalMs))
@@ -282,13 +354,27 @@ class PollingEngine {
     }
     if (!sourceCurrent()) { deferInvalid(); return }
     const job = Symbol(); this.pollJobs.set(d.id, job)
-    this.cursor.set(d.id, (idx + 1) % gs.length)
     this.nextAt.set(d.id, Infinity) // 在途标记：Infinity 会被 schedule() 自然跳过
     const key = this.driverKey(d)
     this.inflight.set(key, (this.inflight.get(key) ?? 0) + 1)
 
+    const timing = extractModbusTiming(d)
+    const minFrameGap = effectiveFrameGapMs(d.transport, d.baudRate, timing.frameGapMs)
+    const chunkGapMs = timing.pollMode === 'step'
+      ? Math.max(minFrameGap, d.pollIntervalMs ?? this.config.pollIntervalMs ?? 0)
+      : minFrameGap
+    const minSilenceMs = d.transport === 'rtu' ? rtuT35Ms(d.baudRate) : 0
+
     const run = async () => {
       if (!sourceCurrent()) return
+      if (d.transport === 'rtu' && d.serialPath && minSilenceMs > 0) {
+        const lastEnd = this.rtuLastBusEndAt.get(d.serialPath)
+        if (lastEnd != null) {
+          const waitMs = lastEnd + minSilenceMs - Date.now()
+          if (waitMs > 0) await new Promise(resolve => setTimeout(resolve, waitMs))
+        }
+        if (!sourceCurrent()) return
+      }
       let driver: any
       try {
         driver = await this.getDriver(d, sourceCurrent)
@@ -302,8 +388,10 @@ class PollingEngine {
       }
       try {
         const current = () => sourceCurrent() && this.drivers.get(key) === driver
-        const gapMs = d.pollIntervalMs ?? this.config.pollIntervalMs ?? 0
-        const values = await this.readGroup(driver, g, gapMs, d.timeoutMs, current)
+        const values = await this.readGroup(driver, g, chunkGapMs, d.timeoutMs, current, {
+          retries: timing.readRetries,
+          retryDelayMs: Math.max(minSilenceMs, timing.retryDelayMs),
+        })
         assertCurrent(current)
         const area = areaForFunction(g.functionCode as ModbusFunctionCode)
         this.clearGroupError(d.id, g.id)
@@ -321,6 +409,10 @@ class PollingEngine {
         if (e instanceof StaleAcquisition || !sourceCurrent() || this.drivers.get(key) !== driver) return
         this.setGroupError(d.id, g.id, this.errMsg(e))
         this.autoResetOnRepeatedFailures(key, d)
+      } finally {
+        if (d.transport === 'rtu' && d.serialPath) {
+          this.rtuLastBusEndAt.set(d.serialPath, Date.now())
+        }
       }
     }
 
@@ -333,7 +425,18 @@ class PollingEngine {
       if (lifecycle === this.lifecycle && this.pollJobs.get(d.id) === job) {
         this.pollJobs.delete(d.id)
         const fresh = this.ctx.config.getObject(d.id)
-        if (fresh && fresh.mode !== 'slave') this.nextAt.set(d.id, Date.now() + Math.max(1, fresh.pollIntervalMs ?? this.config.pollIntervalMs))
+        if (fresh && fresh.mode !== 'slave') {
+          const freshTiming = extractModbusTiming(fresh)
+          const nowDone = Date.now()
+          const groupInterval = Math.max(1, (g.intervalMs ?? fresh.pollIntervalMs ?? this.config.pollIntervalMs) || 1)
+          this.groupNextAt.set(g.id, nowDone + groupInterval)
+          const gap = effectiveFrameGapMs(fresh.transport, fresh.baudRate, freshTiming.frameGapMs)
+          if (freshTiming.pollMode === 'step') {
+            this.nextAt.set(d.id, nowDone + Math.max(1, fresh.pollIntervalMs ?? this.config.pollIntervalMs, gap))
+          } else {
+            this.nextAt.set(d.id, nowDone + gap)
+          }
+        }
         if (this.running) this.schedule()
       }
     }
@@ -460,8 +563,14 @@ class PollingEngine {
       }
       if (obj.transport === 'rtu' && obj.serialPath) await this.enqueueRtu(obj.serialPath, doWrite)
       else await doWrite()
+      const endAddr = address + Math.max(1, values.length) - 1
+      const matchingGroups = (this.groupsByDevice.get(objectId) ?? [])
+        .filter((g: any) => areaForFunction(g.functionCode as ModbusFunctionCode) === area && g.startAddress <= endAddr && (g.startAddress + g.quantity - 1) >= address)
+        .map((g: any) => g.id)
+      if (matchingGroups.length) this.schedulePriorityReadback(objectId, matchingGroups)
     } finally {
       this.writeLocks.delete(key)
+      if (this.running) this.schedule()
     }
   }
 
@@ -478,7 +587,14 @@ class PollingEngine {
    * 相邻两批之间暂停 gapMs（扫描间隔；A 方案：为了不过度挤压自/串口从站）再发下一批。
    * 点位不跨响应拆分；每个响应保留独立 batchId 和统一时间戳。
    */
-  private async readGroup(driver: any, group: any, gapMs = 0, timeoutMs?: number, current: () => boolean = () => true): Promise<ReadWord[]> {
+  private async readGroup(
+    driver: any,
+    group: any,
+    gapMs = 0,
+    timeoutMs?: number,
+    current: () => boolean = () => true,
+    retryOpts?: { retries?: number; retryDelayMs?: number },
+  ): Promise<ReadWord[]> {
     const slaveId = group.slaveId ?? 1
     const fc = group.functionCode
     const perChunk = (fc === 1 || fc === 2) ? 2000 : (fc === 3 || fc === 4 ? 125 : 1)
@@ -490,18 +606,32 @@ class PollingEngine {
         default: return driver.readHoldingRegisters(start, want, slaveId, timeoutMs)
       }
     }
+    const maxRetries = Math.max(0, Math.min(5, Math.trunc(retryOpts?.retries ?? 0)))
+    const retryDelayMs = Math.max(0, Math.trunc(retryOpts?.retryDelayMs ?? 50))
     const registers = group.quantity > perChunk && (fc === 3 || fc === 4) ? this.ctx.config.listRegisters?.(group.id) ?? [] : []
     const chunks = planReadChunks(group.startAddress, group.quantity, perChunk, registers)
     const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, Math.max(0, ms)))
     const out: ReadWord[] = []
     for (const chunk of chunks) {
       assertCurrent(current)
-      // 除第一批外，每批前先停一个扫描间隔（A 方案）
+      // 除第一批外，每批前等待帧间静默/步进间隔
       if (out.length > 0 && gapMs > 0) await sleep(gapMs)
       assertCurrent(current)
-      const part = await single(chunk.start, chunk.quantity)
-      assertCurrent(current)
-      if (part.length !== chunk.quantity) throw new Error('Incomplete Modbus response')
+      let part!: Array<number | boolean>
+      for (let attempt = 0; ; attempt++) {
+        try {
+          part = await single(chunk.start, chunk.quantity)
+          assertCurrent(current)
+          if (part.length !== chunk.quantity) throw new Error('Incomplete Modbus response')
+          break
+        } catch (err) {
+          if (err instanceof StaleAcquisition || !current() || attempt >= maxRetries || !isRetryableModbusReadError(err)) {
+            throw err
+          }
+          if (retryDelayMs > 0) await sleep(retryDelayMs)
+          assertCurrent(current)
+        }
+      }
       const timestamp = new Date().toISOString(), batchId = randomUUID()
       out.push(...part.map((rawValue, index) => ({ address: chunk.start + index, rawValue: Number(rawValue), timestamp, batchId, slaveId })))
     }
@@ -572,11 +702,11 @@ class PollingEngine {
    * TCP 下重建等价于断线重连；这里主要价值在 RTU 的失步复位。
    */
   private autoResetOnRepeatedFailures(key: string, d: any): void {
-    const threshold = this.config.autoResetFailThreshold ?? 3
+    const threshold = d.autoResetFailThreshold ?? this.config.autoResetFailThreshold ?? 3
     if (threshold <= 0) { this.readFailCount.delete(key); return }
     const now = Date.now()
     const lastReset = this.lastAutoResetAt.get(key) ?? 0
-    const cooldownMs = this.config.autoResetCooldownMs ?? 5000
+    const cooldownMs = d.autoResetCooldownMs ?? this.config.autoResetCooldownMs ?? 5000
     // 一次重建后若仍在失败，须等待冷却结束后才可再次自动重建，避免高频重开串口
     if (now - lastReset < cooldownMs) return
     const n = (this.readFailCount.get(key) ?? 0) + 1

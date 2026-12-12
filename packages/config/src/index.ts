@@ -28,6 +28,7 @@ import { activationMatches, activationTarget, captureActivation, parseActivation
 import { closeResourceDependents, registerResourceCleanup, throwCleanupErrors } from '../../core/src/resource-close.ts'
 import { installRegisterWriteSchema, RegisterWrites } from './register-writes.ts'
 import { registerWriteChannel, type BoundOtaPlan, type GuardedWritePlan, type RegisterWriteOutcomeState } from '../../core/src/guarded-register-write.ts'
+import { extractModbusTiming, parseGroupScheduleUpdate, parseModbusTimingPatch, type ModbusTimingSettings } from '../../core/src/modbus-schedule.ts'
 
 export const name = 'config'
 
@@ -38,8 +39,14 @@ declare module 'cordis' {
 export interface Config { dbPath: string }
 export const Config: z<Config> = z.object({ dbPath: z.string() })
 
-export interface DeviceRecord { id: number; name: string; ip: string; port: number; mode: string; isActive: number; transport: string; serialPath: string | null; baudRate: number; parity: string; stopBits: number; dataBits: number; flowControl: string; slaveId: number; pollIntervalMs: number; timeoutMs: number; dataRetainSeconds: number | null }
-export interface GroupRecord { id: number; objectId: number; name: string; slaveId: number; functionCode: number; startAddress: number; quantity: number; mode: string; isActive: number }
+export interface DeviceRecord {
+  id: number; name: string; ip: string; port: number; mode: string; isActive: number; transport: string; serialPath: string | null; baudRate: number; parity: string; stopBits: number; dataBits: number; flowControl: string; slaveId: number; pollIntervalMs: number; timeoutMs: number; dataRetainSeconds: number | null
+  pollMode?: string | null; frameGapMs?: number | null; readRetries?: number | null; retryDelayMs?: number | null; connectRetryMs?: number | null; autoResetFailThreshold?: number | null; autoResetCooldownMs?: number | null; readbackAfterWrite?: number | null
+}
+export interface GroupRecord {
+  id: number; objectId: number; name: string; slaveId: number; functionCode: number; startAddress: number; quantity: number; mode: string; isActive: number
+  sortOrder?: number | null; intervalMs?: number | null; priority?: number | null
+}
 export interface RegisterRecord { id: number; groupId: number; objectId: number; alias: string | null; functionCode: number; startAddress: number; quantity: number; dataType: string; unit: string | null; factor: number; offset: number; enumJson: string | null; decimalPlaces: number | null }
 /** Configuration only: not a content revision, workspace/store lease or history snapshot. */
 export interface HistoryExportConfigurationSnapshot {
@@ -57,12 +64,12 @@ export type ConfigurationReadinessStatus = Readonly<{ version: 1; phase: 'ready'
   | Readonly<{ version: 1; phase: 'quarantined'; failure: 'connection-quarantined' }>
   | Readonly<{ version: 1; phase: 'unavailable'; failure: 'lifecycle-unavailable' }>
 
-const OBJECT_SELECT = 'SELECT id, name, ip, port, mode, is_active AS isActive, transport, serial_path AS serialPath, baud_rate AS baudRate, parity, stop_bits AS stopBits, data_bits AS dataBits, flow_control AS flowControl, slave_id AS slaveId, poll_interval_ms AS pollIntervalMs, timeout_ms AS timeoutMs, data_retain_seconds AS dataRetainSeconds FROM monitor_objects'
-const GROUP_SELECT = 'SELECT id, object_id AS objectId, name, slave_id AS slaveId, function_code AS functionCode, start_address AS startAddress, quantity, mode, is_active AS isActive FROM register_groups'
+const OBJECT_SELECT = 'SELECT id, name, ip, port, mode, is_active AS isActive, transport, serial_path AS serialPath, baud_rate AS baudRate, parity, stop_bits AS stopBits, data_bits AS dataBits, flow_control AS flowControl, slave_id AS slaveId, poll_interval_ms AS pollIntervalMs, timeout_ms AS timeoutMs, data_retain_seconds AS dataRetainSeconds, poll_mode AS pollMode, frame_gap_ms AS frameGapMs, read_retries AS readRetries, retry_delay_ms AS retryDelayMs, connect_retry_ms AS connectRetryMs, auto_reset_fail_threshold AS autoResetFailThreshold, auto_reset_cooldown_ms AS autoResetCooldownMs, readback_after_write AS readbackAfterWrite FROM monitor_objects'
+const GROUP_SELECT = 'SELECT id, object_id AS objectId, name, slave_id AS slaveId, function_code AS functionCode, start_address AS startAddress, quantity, mode, is_active AS isActive, sort_order AS sortOrder, interval_ms AS intervalMs, priority FROM register_groups'
 const REGISTER_SELECT = 'SELECT id, group_id AS groupId, object_id AS objectId, alias, function_code AS functionCode, start_address AS startAddress, quantity, data_type AS dataType, unit, factor, offset, enum_json AS enumJson, decimal_places AS decimalPlaces FROM registers'
 
-const OBJECT_MAP: Record<string, string> = { name: 'name', ip: 'ip', port: 'port', mode: 'mode', isActive: 'is_active', transport: 'transport', serialPath: 'serial_path', baudRate: 'baud_rate', parity: 'parity', stopBits: 'stop_bits', dataBits: 'data_bits', flowControl: 'flow_control', slaveId: 'slave_id', pollIntervalMs: 'poll_interval_ms', timeoutMs: 'timeout_ms', dataRetainSeconds: 'data_retain_seconds' }
-const GROUP_MAP: Record<string, string> = { name: 'name', slaveId: 'slave_id', functionCode: 'function_code', startAddress: 'start_address', quantity: 'quantity', mode: 'mode', isActive: 'is_active' }
+const OBJECT_MAP: Record<string, string> = { name: 'name', ip: 'ip', port: 'port', mode: 'mode', isActive: 'is_active', transport: 'transport', serialPath: 'serial_path', baudRate: 'baud_rate', parity: 'parity', stopBits: 'stop_bits', dataBits: 'data_bits', flowControl: 'flow_control', slaveId: 'slave_id', pollIntervalMs: 'poll_interval_ms', timeoutMs: 'timeout_ms', dataRetainSeconds: 'data_retain_seconds', pollMode: 'poll_mode', frameGapMs: 'frame_gap_ms', readRetries: 'read_retries', retryDelayMs: 'retry_delay_ms', connectRetryMs: 'connect_retry_ms', autoResetFailThreshold: 'auto_reset_fail_threshold', autoResetCooldownMs: 'auto_reset_cooldown_ms', readbackAfterWrite: 'readback_after_write' }
+const GROUP_MAP: Record<string, string> = { name: 'name', slaveId: 'slave_id', functionCode: 'function_code', startAddress: 'start_address', quantity: 'quantity', mode: 'mode', isActive: 'is_active', sortOrder: 'sort_order', intervalMs: 'interval_ms', priority: 'priority' }
 const REGISTER_MAP: Record<string, string> = { alias: 'alias', functionCode: 'function_code', startAddress: 'start_address', dataType: 'data_type', unit: 'unit', factor: 'factor', offset: 'offset', enumJson: 'enum_json', decimalPlaces: 'decimal_places' }
 
 export class ConfigStore {
@@ -210,11 +217,24 @@ export class ConfigStore {
       ['poll_interval_ms', 'INTEGER DEFAULT 1000'],
       ['timeout_ms', 'INTEGER DEFAULT 3000'],
       ['data_retain_seconds', 'INTEGER'],
+      ['poll_mode', "TEXT DEFAULT 'cycle'"],
+      ['frame_gap_ms', 'INTEGER'],
+      ['read_retries', 'INTEGER DEFAULT 0'],
+      ['retry_delay_ms', 'INTEGER DEFAULT 50'],
+      ['connect_retry_ms', 'INTEGER'],
+      ['auto_reset_fail_threshold', 'INTEGER'],
+      ['auto_reset_cooldown_ms', 'INTEGER'],
+      ['readback_after_write', 'INTEGER DEFAULT 1'],
     ]
     addMissing('monitor_objects', cols)
     // Earliest point tables predate per-group slave selection (the historical default is 1).
     // This is configuration compatibility, never a backfill of historical sample identity.
-    addMissing('register_groups', [['slave_id', 'INTEGER DEFAULT 1']])
+    addMissing('register_groups', [
+      ['slave_id', 'INTEGER DEFAULT 1'],
+      ['sort_order', 'INTEGER DEFAULT 0'],
+      ['interval_ms', 'INTEGER'],
+      ['priority', 'INTEGER DEFAULT 2'],
+    ])
     // registers 语义列（幂等）
     const regCols: Array<[string, string]> = [
       ['unit', 'TEXT'],
@@ -254,13 +274,17 @@ export class ConfigStore {
         baud_rate INTEGER DEFAULT 9600, parity TEXT DEFAULT 'even',
         stop_bits INTEGER DEFAULT 1, data_bits INTEGER DEFAULT 8,
         flow_control TEXT DEFAULT 'none', slave_id INTEGER DEFAULT 1,
-        poll_interval_ms INTEGER DEFAULT 1000, timeout_ms INTEGER DEFAULT 3000, data_retain_seconds INTEGER
+        poll_interval_ms INTEGER DEFAULT 1000, timeout_ms INTEGER DEFAULT 3000, data_retain_seconds INTEGER,
+        poll_mode TEXT DEFAULT 'cycle', frame_gap_ms INTEGER, read_retries INTEGER DEFAULT 0,
+        retry_delay_ms INTEGER DEFAULT 50, connect_retry_ms INTEGER,
+        auto_reset_fail_threshold INTEGER, auto_reset_cooldown_ms INTEGER, readback_after_write INTEGER DEFAULT 1
       );
       CREATE TABLE IF NOT EXISTS register_groups (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         object_id INTEGER NOT NULL, name TEXT NOT NULL, slave_id INTEGER DEFAULT 1,
         function_code INTEGER DEFAULT 3, start_address INTEGER DEFAULT 0, quantity INTEGER DEFAULT 1,
-        mode TEXT DEFAULT 'read', is_active INTEGER DEFAULT 1
+        mode TEXT DEFAULT 'read', is_active INTEGER DEFAULT 1,
+        sort_order INTEGER DEFAULT 0, interval_ms INTEGER, priority INTEGER DEFAULT 2
       );
       CREATE TABLE IF NOT EXISTS registers (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -368,15 +392,24 @@ export class ConfigStore {
       this.validateDevice({ mode, ip, port, transport, serialPath, baudRate, parity, stopBits, dataBits, flowControl, slaveId })
 
       const res = this.db.prepare(
-        'INSERT INTO monitor_objects (name, ip, port, mode, is_active, transport, serial_path, baud_rate, parity, stop_bits, data_bits, flow_control, slave_id, poll_interval_ms, timeout_ms, data_retain_seconds) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
-      ).run(name, ip, port, mode, isActive, transport, serialPath, baudRate, parity, stopBits, dataBits, flowControl, slaveId, pollIntervalMs, timeoutMs, dataRetainSeconds)
+        'INSERT INTO monitor_objects (name, ip, port, mode, is_active, transport, serial_path, baud_rate, parity, stop_bits, data_bits, flow_control, slave_id, poll_interval_ms, timeout_ms, data_retain_seconds, poll_mode, frame_gap_ms, read_retries, retry_delay_ms, connect_retry_ms, auto_reset_fail_threshold, auto_reset_cooldown_ms, readback_after_write) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      ).run(
+        name, ip, port, mode, isActive, transport, serialPath, baudRate, parity, stopBits, dataBits, flowControl, slaveId, pollIntervalMs, timeoutMs, dataRetainSeconds,
+        source.pollMode ?? 'cycle', source.frameGapMs ?? null, source.readRetries ?? 0, source.retryDelayMs ?? 50,
+        source.connectRetryMs ?? null, source.autoResetFailThreshold ?? null, source.autoResetCooldownMs ?? null, source.readbackAfterWrite ?? 1,
+      )
       const newObjectId = Number(res.lastInsertRowid)
 
       if (copyGroups) {
         const sourceGroups = this.listGroups(sourceId)
         for (const g of sourceGroups) {
           const targetSlaveId = mode === 'slave' ? slaveId : (syncGroupSlaveId ? slaveId : g.slaveId)
-          const createdGroup = this.createGroup(newObjectId, g.name, g.functionCode, g.startAddress, g.quantity, g.mode, targetSlaveId, { isActive: g.isActive })
+          const createdGroup = this.createGroup(newObjectId, g.name, g.functionCode, g.startAddress, g.quantity, g.mode, targetSlaveId, {
+            isActive: g.isActive,
+            sortOrder: g.sortOrder ?? 0,
+            intervalMs: g.intervalMs ?? null,
+            priority: g.priority ?? 2,
+          })
           groupIdMap[g.id] = createdGroup.id
           copiedGroups++
           const sourceRegs = this.listRegisters(g.id)
@@ -568,15 +601,65 @@ export class ConfigStore {
     return this.getObject(id)
   }
 
-  listGroups(objectId: number): GroupRecord[] { return this.db.prepare(GROUP_SELECT + ' WHERE object_id = ? ORDER BY id').all(objectId) as unknown as GroupRecord[] }
+  listGroups(objectId: number): GroupRecord[] { return this.db.prepare(GROUP_SELECT + ' WHERE object_id = ? ORDER BY sort_order ASC, id ASC').all(objectId) as unknown as GroupRecord[] }
   getGroup(id: number): GroupRecord | undefined { return this.db.prepare(GROUP_SELECT + ' WHERE id = ?').get(id) as unknown as GroupRecord | undefined }
-  createGroup(objectId: number, name: string, functionCode: number, startAddress: number, quantity: number, mode = 'read', slaveId = 1, options?: { isActive?: number }): GroupRecord {
+  createGroup(objectId: number, name: string, functionCode: number, startAddress: number, quantity: number, mode = 'read', slaveId = 1, options?: { isActive?: number; sortOrder?: number; intervalMs?: number | null; priority?: number }): GroupRecord {
     const isActive = options?.isActive === undefined ? 1 : options.isActive
     if (isActive !== 0 && isActive !== 1) throw Object.assign(new Error('分组启用状态必须为0或1。'), { statusCode: 400 })
-    const res = this.db.prepare('INSERT INTO register_groups (object_id, name, slave_id, function_code, start_address, quantity, mode, is_active) VALUES (?, ?, ?, ?, ?, ?, ?, ?)').run(objectId, name, slaveId, functionCode, startAddress, quantity, mode, isActive)
+    const sortOrder = options?.sortOrder ?? 0
+    const intervalMs = options?.intervalMs ?? null
+    const priority = options?.priority ?? 2
+    const res = this.db.prepare('INSERT INTO register_groups (object_id, name, slave_id, function_code, start_address, quantity, mode, is_active, sort_order, interval_ms, priority) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)').run(objectId, name, slaveId, functionCode, startAddress, quantity, mode, isActive, sortOrder, intervalMs, priority)
     const id = Number(res.lastInsertRowid)
     this.notify('group', id)
     return this.getGroup(id)!
+  }
+
+  getObjectModbusSchedule(objectId: number): { deviceId: number; transport: string; baudRate: number; timing: ModbusTimingSettings; groups: GroupRecord[] } {
+    const device = this.getObject(objectId)
+    if (!device) throw Object.assign(new Error('设备不存在。'), { statusCode: 404 })
+    return {
+      deviceId: device.id,
+      transport: device.transport,
+      baudRate: device.baudRate,
+      timing: extractModbusTiming(device),
+      groups: this.listGroups(objectId),
+    }
+  }
+
+  updateObjectModbusSchedule(objectId: number, payload: unknown): { device: DeviceRecord; timing: ModbusTimingSettings; groups: GroupRecord[] } {
+    if (!Number.isSafeInteger(objectId) || objectId < 1) throw Object.assign(new Error('设备编号无效。'), { statusCode: 400 })
+    if (!payload || typeof payload !== 'object' || Array.isArray(payload)) throw Object.assign(new Error('Modbus 调度配置格式无效。'), { statusCode: 400 })
+    const body = payload as { timing?: unknown; groups?: unknown }
+    const timingPatch = body.timing !== undefined ? parseModbusTimingPatch(body.timing) : null
+    const groupItems = body.groups !== undefined ? parseGroupScheduleUpdate(body.groups) : null
+    if (!timingPatch && !groupItems) throw Object.assign(new Error('未提供需要保存的时序或分组调度项。'), { statusCode: 400 })
+    if (this.restoring) throw Object.assign(new Error('配置正在批量更新，请稍后再试。'), { statusCode: 409 })
+
+    let device!: DeviceRecord
+    this.db.exec('BEGIN IMMEDIATE'); this.restoring = true
+    try {
+      const existing = this.getObject(objectId)
+      if (!existing) throw Object.assign(new Error('设备不存在。'), { statusCode: 404 })
+      if (timingPatch) this.update('monitor_objects', objectId, timingPatch, OBJECT_MAP)
+      if (groupItems) {
+        const ownedIds = new Set(this.listGroups(objectId).map(g => g.id))
+        for (const item of groupItems) {
+          if (!ownedIds.has(item.id)) throw Object.assign(new Error(`分组 #${item.id} 不属于当前设备。`), { statusCode: 400 })
+          this.db.prepare('UPDATE register_groups SET sort_order = ?, interval_ms = ?, priority = ? WHERE id = ? AND object_id = ?').run(
+            item.sortOrder, item.intervalMs, item.priority, item.id, objectId,
+          )
+        }
+      }
+      device = this.getObject(objectId)!
+      this.db.exec('COMMIT')
+    } catch (error) {
+      try { this.db.exec('ROLLBACK') } catch (rollback) { throw this.rollbackFailure(error, rollback, '保存 Modbus 调度配置回滚失败。') }
+      throw error
+    } finally { this.restoring = false }
+
+    this.notify('object', objectId)
+    return { device, timing: extractModbusTiming(device), groups: this.listGroups(objectId) }
   }
   /** REST creation owns group and default words together; primitive createGroup remains independent. */
   createGroupWithRegisters(objectId: number, name: string, functionCode: number, startAddress: number, quantity: number, mode = 'read', slaveId = 1, options?: { isActive?: number }): GroupRecord & { warnings: string[] } {

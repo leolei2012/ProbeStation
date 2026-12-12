@@ -15,6 +15,7 @@ import compress from '@fastify/compress'
 import { existsSync, statSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { registerWidth } from '@probebench/core'
+import { effectiveFrameGapMs, rtuT35Ms } from '../../core/src/modbus-schedule.ts'
 import { registerSlave } from './slave.ts'
 import { registerAssistant } from './assistant.ts'
 import { registerCurve } from './curve.ts'
@@ -183,6 +184,37 @@ export function apply(ctx: Context, config: Config): void {
       if (state?.version === 1 && state.phase === 'quarantined' && state.failure === 'connection-quarantined') return reply.code(503).send({ error: '配置连接已隔离，看板保存未执行。', version: 1, code: 'CONFIG_WRITE_NOT_STARTED', outcome: 'not-applied' })
       try { return { layout: cfg.saveDashboardLayout(Number((req.params as any).id), req.body) } }
       catch (error: any) { return reply.code([400, 404].includes(error?.statusCode) ? error.statusCode : 500).send({ error: error?.message ?? '保存看板布局失败。' }) }
+    })
+    fastify.get('/api/monitor_objects/:id/modbus-schedule', async (req: any, reply: any) => {
+      try {
+        const data = cfg.getObjectModbusSchedule(Number((req.params as any).id))
+        return {
+          ...data,
+          computed: {
+            rtuT35Ms: rtuT35Ms(data.baudRate),
+            effectiveFrameGapMs: effectiveFrameGapMs(data.transport, data.baudRate, data.timing.frameGapMs),
+          },
+        }
+      } catch (error: any) {
+        return reply.code([400, 404].includes(error?.statusCode) ? error.statusCode : 500).send({ error: error?.message ?? '读取 Modbus 调度配置失败。' })
+      }
+    })
+    fastify.put('/api/monitor_objects/:id/modbus-schedule', async (req: any, reply: any) => {
+      const state = cfg.getConfigurationReadinessStatus?.()
+      if (state?.version === 1 && state.phase === 'quarantined' && state.failure === 'connection-quarantined') return reply.code(503).send({ error: '配置连接已隔离，本次保存未执行。请管理员核查并恢复，勿重复保存。', version: 1, code: 'CONFIG_WRITE_NOT_STARTED', outcome: 'not-applied' })
+      try {
+        const id = Number((req.params as any).id)
+        const updated = cfg.updateObjectModbusSchedule(id, req.body)
+        return {
+          ...updated,
+          computed: {
+            rtuT35Ms: rtuT35Ms(updated.device.baudRate),
+            effectiveFrameGapMs: effectiveFrameGapMs(updated.device.transport, updated.device.baudRate, updated.timing.frameGapMs),
+          },
+        }
+      } catch (error: any) {
+        return reply.code([400, 404, 409].includes(error?.statusCode) ? error.statusCode : 500).send({ error: error?.message ?? '保存 Modbus 调度配置失败。' })
+      }
     })
     fastify.put('/api/monitor_objects/:id', async (req: any) => {
       const id = Number((req.params as any).id)
