@@ -7,6 +7,8 @@ export interface CurveRegister { id: number; startAddress: number; dataType: str
 export interface CurveTrack { signature: string; times: number[]; points: Array<[number, number | null]>; batchId?: string | null }
 export type CurveBuffer = Record<number, CurveTrack>
 export const CURVE_LIMIT = 2400
+export const LIVE_SCOPE_LIMIT = 36_000
+export const LIVE_SCOPE_RETENTION_MS = 3_600_000
 
 /** Display order only; keep arrival records and same-time observations unchanged. */
 export function curveDisplayPoints(points: ReadonlyArray<readonly [number, number | null]>): { points: Array<[number, number | null]>; reordered: boolean } {
@@ -50,13 +52,15 @@ export function curveTrackFor(buffer: CurveBuffer, r: CurveRegister, objectId: n
 }
 
 /** Bounded display sampling; never repeat an unchanged snapshot or join partial multiword updates. */
-export function sampleCurve(previous: CurveBuffer, registers: CurveRegister[], latest: Record<string, Sample>, objectId: number, now: number, staleMs: number, blocked: Set<number>): CurveBuffer {
+export function sampleCurve(previous: CurveBuffer, registers: CurveRegister[], latest: Record<string, Sample>, objectId: number, now: number, staleMs: number, blocked: Set<number>, options?: { maxPoints?: number; retentionMs?: number }): CurveBuffer {
+  const maxPoints = options?.maxPoints ?? CURVE_LIMIT
+  const retentionMs = options?.retentionMs ?? 600_000
   const next: CurveBuffer = {}
   for (const r of registers) {
     const area = r.functionCode === 1 ? 'coil' : r.functionCode === 2 ? 'discrete-input' : r.functionCode === 4 ? 'input-register' : 'holding-register'
     const signature = curveSignature(r, objectId)
     const old = curveTrackFor(previous, r, objectId)
-    const track: CurveTrack = { signature, times: old?.times ?? [], batchId: old?.batchId, points: (old?.points ?? []).filter(p => p[0] >= now - 600_000) }
+    const track: CurveTrack = { signature, times: old?.times ?? [], batchId: old?.batchId, points: (old?.points ?? []).filter(p => p[0] >= now - retentionMs) }
     const words = Array.from({ length: registerWidth(r.dataType) }, (_, i) => sourceSample(latest, objectId, area, r.startAddress + i, r.slaveId))
     const times = words.map(sampleTime)
     const valid = !blocked.has(r.id) && sameResponseBatch(words) && words.every((s, i) => s && Number.isInteger(s.rawValue) && s.rawValue >= 0 && s.rawValue <= 65535 && s.quality === 'good' && times[i] !== null && now - times[i]! <= staleMs && times[i]! <= now + 1000)
@@ -71,7 +75,7 @@ export function sampleCurve(previous: CurveBuffer, registers: CurveRegister[], l
       track.times = times as number[]
       track.batchId = batchId
     }
-    track.points = track.points.slice(-CURVE_LIMIT)
+    track.points = track.points.slice(-maxPoints)
     next[r.id] = track
   }
   return next

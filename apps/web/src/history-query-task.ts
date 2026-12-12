@@ -6,7 +6,7 @@ export function historyQueryPlan(input: { objectId: number; start: number; end: 
   if (!Number.isSafeInteger(input.objectId) || input.objectId < 1 || !Number.isFinite(start) || !Number.isFinite(end) || start >= end || !Number.isSafeInteger(input.page) || input.page < 0 || !['table', 'chart'].includes(input.mode) || !input.registerIds.length || input.registerIds.some(id => !Number.isSafeInteger(id) || id < 1) || input.contextKey !== undefined && typeof input.contextKey !== 'string' || input.revision !== undefined && (!Number.isSafeInteger(input.revision) || input.revision < 0)) return null
   const selectionKey = [...new Set(input.registerIds)].sort((a, b) => a - b).join(',')
   const plan = { objectId: input.objectId, start: new Date(start).toISOString(), end: new Date(end).toISOString(), mode: input.mode, page: input.page, selectionKey }
-  const params = new URLSearchParams({ object_id: String(plan.objectId), start: plan.start, end: plan.end, page: String(plan.page), page_size: '200', max_points: '1200', register_ids: selectionKey })
+  const params = new URLSearchParams({ object_id: String(plan.objectId), start: plan.start, end: plan.end, page: String(plan.page), page_size: '200', max_points: '4800', register_ids: selectionKey })
   const url = `/api/data/object/${plan.mode === 'chart' ? 'series' : 'page'}?${params}`, contextKey = input.contextKey ?? '', revision = input.revision ?? 0
   return Object.freeze({ ...plan, url, contextKey, revision, key: JSON.stringify([url, contextKey, revision]) })
 }

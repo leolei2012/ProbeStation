@@ -13,11 +13,11 @@ export function HistoryComparison({ state, canCapture, t, pointLabels, formatTim
   const endpoint = (reading?: AnchorReading) => <>
     <strong>{reading?.value == null ? '—' : formatValue(reading.id, reading.value)}</strong>
     <small>{reading?.time == null ? t('histCompareNoSample') : formatTime(reading.time)}</small>
-    <small>{historyVerificationLabel[reading?.verification ?? 'unknown']}</small>
+    <small className="hist-audit-note">{historyVerificationLabel[reading?.verification ?? 'unknown']}</small>
   </>
   return <details className="history-comparison" open={open} onToggle={event => onOpenChange?.(event.currentTarget.open)}>
     <summary>{t('histCompareTitle')}</summary>
-    <p className="chart-hint">{t('histCompareHint')}</p>
+    <p className="chart-hint hist-audit-note">{t('histCompareHint')}</p>
     <div className="toolbar">
       <button type="button" className="btn" disabled={!canCapture} onClick={() => onCapture('a')}>{t('histCompareSetA')}</button>
       <button type="button" className="btn" disabled={!canCapture} onClick={() => onCapture('b')}>{t('histCompareSetB')}</button>
@@ -32,6 +32,6 @@ export function HistoryComparison({ state, canCapture, t, pointLabels, formatTim
         <td>{row.difference === null ? '—' : formatValue(row.id, row.difference)}</td><td>{duration(row.elapsed)}</td>
       </tr>)}</tbody>
     </table></div>}
-    <p className="chart-hint">{t('histCompareLimit')}</p>
+    <p className="chart-hint hist-audit-note">{t('histCompareLimit')}</p>
   </details>
 }

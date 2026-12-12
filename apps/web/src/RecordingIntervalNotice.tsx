@@ -4,7 +4,25 @@ import { RecordingAttentionRead, type RecordingAttentionState } from './recordin
 export function RecordingIntervalStatusView({ state, refresh }: { state: RecordingAttentionState; refresh: () => void }) {
   const value = state.value?.available ? state.value : undefined
   const rate = (value: number | null) => value === null ? '未核实' : value + ' ms' + (Number.isSafeInteger(value) && value > 0 ? '' : '（配置值异常）')
-  return <section className={'recording-interval-notice' + (value?.notices.length ? ' needs-review' : '')} aria-label="录制间隔核对">
+  const idle = state.phase === 'ready' && !!value && !value.notices.length && !value.active.length && !!value.current && Number.isSafeInteger(value.current.intervalMs) && (value.current.intervalMs ?? 0) > 0
+  if (idle && value) {
+    return <section className="recording-interval-notice is-idle" aria-label="录制间隔核对">
+      <details className="recording-idle-fold">
+        <summary>
+          <span className="recording-idle-label">录制间隔正常 · {rate(value.current!.intervalMs)}</span>
+          <span className="kv">活动录制 0</span>
+        </summary>
+        <div className="recording-idle-body">
+          <div className="recording-interval-heading"><strong>录制间隔核对</strong><button className="btn btn-sm" type="button" disabled={false} onClick={refresh}>重新读取</button></div>
+          <p>本次读取：{new Date(value.checkedAt).toLocaleString()} · 当前配置间隔 {rate(value.current!.intervalMs)} · 活动录制 0 段</p>
+          <p>本次运行暂无保留的待核对记录。</p>
+          {value.current?.mode === 'slave' && <p>从站间隔配置不代表主动轮询频率。</p>}
+          <small>仅保留本次运行当前配置的最近 {value.retention.limit} 条核对记录，删除录制样本不会清除它们；重新打开配置或重启后不保留。{value.retention.dropped > 0 && `全局已有 ${value.retention.dropped} 条较早记录移出内存，当前清单不覆盖全部历史。`} 当前配置值不代表硬件实测频率。</small>
+        </div>
+      </details>
+    </section>
+  }
+  return <section className={'recording-interval-notice' + (value?.notices.length ? ' needs-review' : '') + (state.phase === 'loading' && !value ? ' is-loading' : '')} aria-label="录制间隔核对">
     <div className="recording-interval-heading"><strong>录制间隔核对</strong><button className="btn btn-sm" type="button" disabled={state.phase === 'loading'} onClick={refresh}>重新读取</button></div>
     {state.phase === 'loading' && <p role="status">正在读取当前配置…</p>}
     {state.phase === 'error' && <p role="alert">当前录制间隔状态未核实，请重新读取。{value && '下方保留上次读取结果。'}</p>}
@@ -31,5 +49,8 @@ export function RecordingIntervalNotice({ deviceId, get = read }: { deviceId: nu
     void poll()
     return () => { stopped = true; clearTimeout(timer); reader.cancel() }
   }, [reader])
+  // Only surface recording interval status when a recording is active or needs user review.
+  const value = state.value?.available ? state.value : undefined
+  if (!value || (!value.active.length && !value.notices.length)) return null
   return <RecordingIntervalStatusView state={state} refresh={() => { void reader.refresh((url, signal) => latestGet.current(url, signal)) }} />
 }

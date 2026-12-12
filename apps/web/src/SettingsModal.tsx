@@ -5,6 +5,7 @@ import { logCleanupFlow } from './log-cleanup-flow'
 import { ConfigBackupSettings } from './ConfigBackupSettings'
 import { AssistantSettings } from './AssistantSettings'
 import { GlobalRetentionSettings } from './GlobalRetentionSettings'
+import { NetworkServiceSettings } from './NetworkServiceSettings'
 export interface SettingsModalProps {
   initialSection: 'general' | 'ai'; onAISaved: () => void
   t: (key: string) => string; theme: 'light' | 'dark' | 'system'; setTheme: (value: 'light' | 'dark' | 'system') => void
@@ -13,13 +14,14 @@ export interface SettingsModalProps {
 }
 type Theme = SettingsModalProps['theme']
 export function SettingsModal({ t, theme, setTheme, lang, setLang, onClose, initialSection, onAISaved, api }: SettingsModalProps) {
-  const [section, setSection] = useState<'general' | 'ai' | 'data' | 'about'>(initialSection)
+  const [section, setSection] = useState<'general' | 'network' | 'ai' | 'data' | 'about'>(initialSection)
   const [showLogs, setShowLogs] = useState(false), [logRevision, setLogRevision] = useState(0)
   const [showLogCleanup, setShowLogCleanup] = useState(false)
   const cleanupState = useSyncExternalStore(logCleanupFlow.subscribe, logCleanupFlow.snapshot, logCleanupFlow.snapshot)
   useEffect(() => { if (['completed', 'uncertain'].includes(cleanupState.phase)) setLogRevision(value => value + 1) }, [cleanupState])
   const items = [
     { id: 'general' as const, label: t('appearance'), icon: 'M12 3a9 9 0 1 0 0 18h1a2 2 0 0 0 0-4h-1a1.5 1.5 0 0 1 0-3h3a6 6 0 0 0 0-12Z' },
+    { id: 'network' as const, label: lang === 'zh' ? '网络与服务' : 'Network & Ports', icon: 'M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20ZM2 12h20M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10Z' },
     { id: 'ai' as const, label: 'AI 助手', icon: 'm12 3 2.5 6.5L21 12l-6.5 2.5L12 21l-2.5-6.5L3 12l6.5-2.5Z' },
     { id: 'data' as const, label: t('dataMgmt'), icon: 'M4 6c0-4 16-4 16 0s-16 4-16 0Zm0 0v12c0 4 16 4 16 0V6M4 12c0 4 16 4 16 0' },
     { id: 'about' as const, label: t('appInfo'), icon: 'M12 8h.01M12 11v6M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0' },
@@ -30,7 +32,7 @@ export function SettingsModal({ t, theme, setTheme, lang, setLang, onClose, init
         <div className="settings-nav-heading">{t('settingsTitle')}</div>
         <nav aria-label="设置分类">
           {items.map((item, i) => <div key={item.id}>
-            {(i === 0 || i === 2) && <div className="settings-nav-group">{i === 0 ? (lang === 'zh' ? '通用' : 'General') : (lang === 'zh' ? '数据与信息' : 'Data & information')}</div>}
+            {(i === 0 || i === 3) && <div className="settings-nav-group">{i === 0 ? (lang === 'zh' ? '通用' : 'General') : (lang === 'zh' ? '数据与信息' : 'Data & information')}</div>}
             <button className={'settings-nav-item' + (section === item.id ? ' selected' : '')} aria-current={section === item.id ? 'page' : undefined} onClick={() => setSection(item.id)}>
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={item.icon} /></svg>{item.label}
             </button>
@@ -47,6 +49,7 @@ export function SettingsModal({ t, theme, setTheme, lang, setLang, onClose, init
             </div></div>
             <div className="settings-line"><div><strong>{t('language')}</strong><p>{lang === 'zh' ? '设置界面显示语言。' : 'Choose your display language.'}</p></div><div className="seg"><button className={lang === 'zh' ? 'selected' : ''} onClick={() => setLang('zh')}>中文</button><button className={lang === 'en' ? 'selected' : ''} onClick={() => setLang('en')}>English</button></div></div>
           </>}
+          {section === 'network' && <NetworkServiceSettings english={lang === 'en'} />}
           {section === 'data' && <>
             <ConfigBackupSettings lang={lang} />
             <GlobalRetentionSettings api={api} english={lang === 'en'} />

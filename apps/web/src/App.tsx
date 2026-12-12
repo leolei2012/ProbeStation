@@ -1,11 +1,14 @@
 import { DraftNavigation, type DraftRange, type DraftRegistration, type RetainedDraft } from './draft-navigation'
+import { DesktopTitlebar, isTauriDesktop } from './DesktopTitlebar'
 import { DeferredRegisterWrite } from './DeferredRegisterWrite'
-import { otaWriteTarget, registerWriteSource } from '../../../packages/core/src/guarded-register-write'
+import { DeferredFirmwareView } from './DeferredFirmwareView'
+import { DeferredDashboardView } from './DeferredDashboardView'
+import { DeferredPointTableAdmin } from './DeferredPointTableAdmin'
+import { registerWriteSource } from '../../../packages/core/src/guarded-register-write'
 import { RetainedDraftNotice } from './RetainedDraftNotice'
 import { bindBeforeUnload } from './before-unload'
 import { RecordingIntervalNotice } from './RecordingIntervalNotice'
-import { PersistenceStatus } from './PersistenceStatus'
-import { RetentionSummary } from './RetentionSummary'
+import { DeferredDatabaseView as DatabaseView } from './DeferredDatabaseView'
 import { RealtimeFallbackRead } from './realtime-fallback'
 import { bindUiTheme, readUiLanguage, readUiTheme, readSidebarCollapsed, saveUiLanguage, saveSidebarCollapsed } from './ui-preferences'
 import { captureLiveSnapshot } from './live-snapshot'
@@ -20,7 +23,7 @@ import { HistoryPaginationNotice } from './HistoryPaginationNotice'
 import { HistoryCurveSelection } from './HistoryCurveSelection'
 import { planHistoryCurve } from '../../../packages/core/src/history-curve-plan'
 import { historyReadContextKey, reduceHistoryRead, historyReadView, type HistoryReadState } from './history-read-context'
-import { HistoryQueryMemoryPanel } from './HistoryQueryMemory'
+import { DeferredHistoryQueryMemoryPanel as HistoryQueryMemoryPanel } from './DeferredHistoryQueryMemory'
 import { HistoryQueryMemory, QueryMemoryError, queryMemoryContext } from './history-query-memory'
 import { historyTimeRange, resolveHistoryTimeRange, editHistoryTime, changeHistoryInputZone, historyPresetRange } from './history-time-range'
 import { LiveWatchList } from './LiveWatchList'
@@ -40,7 +43,7 @@ import { PointLabel, buildPointLabels, type PointLabelData } from './PointLabel'
 import { RegisterSelectButton } from './DeferredRegisterPicker'
 import { sourceKey, configuredSourceSample as sourceSample, validSlaveId, withRegisterSources } from '../../../packages/core/src/sample-source.ts'
 import { decodeHistoricalSample, historyVerificationLabel } from '../../../packages/core/src/history-integrity.ts'
-import type { DeviceFields } from './DeviceModal'
+import type { DeviceCloneOptions, DeviceFields } from './DeviceModal'
 import { DeferredDeviceModal as DeviceModal, DeferredGroupModal as GroupModal } from './DeferredConfigModal'
 import { fullGroupForEditing } from './group-settings-save'
 import type { DeviceEditBaseline } from '../../../packages/core/src/device-settings-edit'
@@ -52,7 +55,7 @@ import { DeviceSlaveStatus } from './DeviceSlaveStatus'
 import { CommunicationSummary } from './CommunicationSummary'
 import { RawFramesRead, clampFrameLimit } from './raw-frames-read'
 import { RawFramesStatus } from './RawFramesStatus'
-import { DiagnosticsCleanupButton } from './DiagnosticsCleanupDialog'
+import { DeferredDiagnosticsCleanupButton as DiagnosticsCleanupButton } from './DeferredDiagnosticsCleanupButton'
 import { ColumnControl, ValueModeControl, useDisplayColumns, useValueMode } from './DataDisplayControls'
 import { AlarmPanel, useAlarmRules } from './AlarmPanel'
 import { ValueReading } from './ValueReading'
@@ -74,6 +77,8 @@ import { AssistantPanel } from './AssistantPanel'
 import { DeferredSettingsModal } from './DeferredSettingsModal'
 import { decodeHistorySeries, historySampleStats, historyLineStarts, historyQueryRange, isolatedHistoryPoints, nearestHistorySample, type HistoryPoint, type HistorySeries } from './history-curve'
 import { curveDisplayPoints, curveTrackFor, isolatedCurvePoints, sampleCurve, type CurveBuffer } from './live-curve'
+import { channelStats, formatDivTime, panTimeRange, panYRange, wheelZoomRange, wheelZoomY, type TimeRange } from './oscilloscope'
+import { ScopeChannelStrip, ScopeCursorStrip, ScopeMinimap } from './OscilloscopeWidgets'
 import { pointHealth, sampleTime, sampleAgeSeconds, staleAfterMs, type Sample } from './observation'
 import { sameResponseBatch } from '../../../packages/core/src/sample-batch.ts'
 import { decodeRawByAddr, decodeRegister, formatNumber, formatRegisterValue, isBinType, isHexType, parseEnum, registerWidth } from '../../../packages/core/src/codec.ts'
@@ -121,7 +126,7 @@ const I18N: Record<Lang, Record<string, string>> = {
     histExportCapacityNote: 'XLSX 最多 {n} 个点位（每点位 3 列）。原始行上限不等于内存上限，点位多、时间长仍可能消耗大量内存。建议先减少点位、缩短范围；CSV 也有内存风险。', histExportCancellationNote: '取消或超时只停止本页等待及下载，后台可能继续生成；立即重复导出可能叠加资源占用。',
     histExportContextChanged: '页面配置已变化或尚未核实，已停止此导出。请关闭弹窗，刷新配置后重新打开。', histExportDefinitionNote: '时间和点位ID已固定。文件按下载发起时的后台配置生成；页面发现配置变化会停止导出，尚未同步到页面的后台变更仍需核对。',
     histCancel: '取消查询', histCancelled: '查询已取消，可点击“查询”重新加载。', histTimeout: '查询超过 30 秒，请缩小时间范围后重试。',
-    histCoverage: '当前视窗完整区间：{source} 个采样，显示 {shown} 个读数', histSampled: '峰谷保留降采样，放大自动加载细节', histOriginal: '原始采样',
+    histCoverage: '共 {source} 条采样（显示 {shown} 点）', histSampled: '已自动保留峰谷细节，滚轮放大可查看更细数据', histOriginal: '完整精度',
     alarmDelete: '删除', alarmClose: '关闭',
     alarmHistoryHint: '定位的是当前命中条件的采样，不是告警首次发生时间。按当前点表查询原始值，采样可能尚未落库或已被清理；历史质量标记仍需核对。',
     alarmRulesReading: '正在读取规则', alarmRulesUnverified: '规则待核实', alarmRetainedRules: '以下按上次读取规则计算，供核对；不代表当前完整告警状态。', alarmWriteVerify: '保存/删除结果需核实。请先重新读取规则并核对，避免重复操作；重新读取不会重复保存或删除。',
@@ -140,7 +145,7 @@ const I18N: Record<Lang, Record<string, string>> = {
     groupOldValues: '存在旧值', groupPartialData: '数据不完整', groupCommunicationError: '通信异常', slaveServiceError: '从站服务异常', groupTimeHint: '按组内最早的采样时间显示，避免部分数据未更新被掩盖',
     resizeSidebar: '调整侧边栏宽度', resizeSidebarHint: '拖动调整宽度，双击恢复默认；也可使用左右方向键',
     sortDevices: '调整顺序', finishSorting: '完成排序', moveUp: '上移', moveDown: '下移', dragDevice: '拖动排序', sortingHint: '拖动手柄或点击箭头调整顺序，自动保存在当前浏览器。排序时显示全部设备。', orderSaveFailed: '顺序已调整，但浏览器无法保存；刷新后可能恢复。',
-    observe: "观测", configure: "配置", searchPoints: "搜索点位名称或地址", onlyIssues: "只看异常 / 过期", noMatchingPoints: "没有匹配的点位", lastSample: "最近采样", notSampled: "尚未采集", secondsAgo: "{n} 秒前", fresh: "数据新鲜", oldValue: "旧值", coveredWord: "合并占位", shortData: "数据不足", pausedData: "采集已暂停", sampling: "采集中", connectionPending: "等待通信", pageConnection: "实时更新暂时中断，正在通过定时刷新获取数据。", pageUpdateFailed: "数据更新中断，当前保留最后一次获取的结果，正在重试。", pageUpdateTrying: "正在恢复数据更新，并尝试定时刷新。", ageHint: "数据超过 {n} 秒未更新将标记为旧值（按轮询配置估算）", operationOk: "操作成功", operationFailed: "操作失败", working: "处理中…", dismiss: "关闭提示", requiredFields: "请填写名称和连接地址", pointStatus: "数据状态", updatedAt: "更新时间", currentValue: "当前值", noActiveGroups: "没有启用的分组", readOnly: "只读", pointWriteHint: "写入会改变设备值，请核对设备和地址。", importResult: "已导入 {g} 组 / {r} 个点位", loadFailed: "加载失败", refresh: "重试加载",
+    observe: "观测", configure: "点表配置", searchPoints: "搜索点位名称或地址", onlyIssues: "只看异常 / 过期", noMatchingPoints: "没有匹配的点位", lastSample: "最近采样", notSampled: "尚未采集", secondsAgo: "{n} 秒前", fresh: "数据新鲜", oldValue: "旧值", coveredWord: "合并占位", shortData: "数据不足", pausedData: "采集已暂停", sampling: "采集中", connectionPending: "等待通信", pageConnection: "实时连接暂时断开，正在自动刷新…", pageUpdateFailed: "服务连接中断，正在自动重连…", pageUpdateTrying: "正在连接实时服务…", ageHint: "数据超过 {n} 秒未更新将标记为旧值（按轮询配置估算）", operationOk: "操作成功", operationFailed: "操作失败", working: "处理中…", dismiss: "关闭提示", requiredFields: "请填写名称和连接地址", pointStatus: "数据状态", updatedAt: "更新时间", currentValue: "当前值", noActiveGroups: "没有启用的分组", readOnly: "只读", pointWriteHint: "写入会改变设备值，请核对设备和地址。", importResult: "已导入 {g} 组 / {r} 个点位", loadFailed: "加载失败", refresh: "重试加载",
     searchDevices: '搜索设备或地址', noSearchResults: '没有匹配的设备', expandNav: '展开导航', collapseNav: '收起导航', overview: '设备概览', transportLabel: '通信协议', pointsLabel: '配置点位', groupsLabel: '采集分组', faultsLabel: '异常分组',
     brand: 'ProbeStation',
     brandSub: '设备观测与测试',
@@ -176,7 +181,7 @@ const I18N: Record<Lang, Record<string, string>> = {
     write: '写', valuePh: '值', writeErrEmpty: '请输入值', writeErrNaN: '请输入有效数字', writeOk: '已写入',
     noRegisters: '暂无寄存器（可通过 API 导入 MBS/MBP 文件）',
     settingsTitle: '设置', settingsSub: '外观、语言与数据管理',
-    tabLive: '实时数据', tabHistory: '历史数据', tabCurve: '曲线', tabFirmware: '固件', tabRaw: '通信诊断', histTable: '表格',
+    tabLive: '实时数据', tabDashboard: '可视化看板', tabHistory: '历史数据', tabCurve: '曲线', tabFirmware: '固件', tabRaw: '通信诊断', tabAdmin: '后台设置', adminPoints: '点位与分组', histTable: '表格',
     groupCount: '{n} 组',
     newGroup: '新建分组', importPointBook: '导入点位', exportPointBook: '导出点位', editGroup: '编辑分组', groupName: '组名', slaveId: '从站 ID', functionCode: '功能码', startAddress: '起始地址', quantity: '数量', edit: '编辑', save: '保存', fcReadCoils: '读线圈', fcReadDiscrete: '读离散输入', fcReadHolding: '读保持寄存器', fcReadInput: '读输入寄存器',
     histHint: '最近 1 小时数据', histStart: '开始时间', histEnd: '结束时间', histQuery: '查询', histLoading: '查询中…', histPrev: '上一页', histNext: '下一页', histFirst: '首页', histLast: '末页', histTotal: '共 {n} 条', histPage: '第 {x}/{y} 页', noHistory: '暂无历史数据', colTime: '时间', histTruncated: '结果较多，仅显示最近 {n} 条', histIdle: '选择时间范围后点击「查询」', histEmpty: '该时间段暂无历史数据', histError: '查询失败', histRangeInvalid: '开始时间必须早于结束时间', histLast1h: '最近 1 小时', histLast6h: '最近 6 小时', histLast24h: '最近 24 小时', histToday: '今天', histQuick: '快捷', selectRegisters: '选择寄存器', selectAll: '全选', clearAll: '清空', histNoRegs: '未选择任何寄存器', curveHint: '最近 1 小时曲线', curveReset: '重置缩放', curveZoomHint: '框选放大：左上→右下拖拽；恢复：右下→左上拖拽', firmwareHint: '暂无固件，请先上传', fwUpload: '上传固件', fwAbort: '中止升级', fwState: '状态', fwUpgrade: '升级', fwUploaded: '固件已上传', fwUploadErr: '上传失败', fwStarted: '升级已发起', fwUpgradeErr: '升级发起失败', fwDelete: '删除', fwDeleted: '固件已删除', fwDeleteErr: '删除失败', confirmDeleteFirmware: '确定删除固件 {name} 吗？',
@@ -211,7 +216,7 @@ const I18N: Record<Lang, Record<string, string>> = {
     histExportCapacityNote: 'XLSX supports up to {n} points (3 columns per point). The raw-row limit is not a memory limit: wide or long exports can still use substantial memory. Start with fewer points and a shorter range; CSV also has memory risks.', histExportCancellationNote: 'Cancel or timeout stops this page waiting and downloading. Backend generation may continue; immediately starting another export may add resource load.',
     histExportContextChanged: 'Page configuration changed or is unverified. This export was stopped. Close, refresh configuration and reopen the dialog.', histExportDefinitionNote: 'Time and point IDs are fixed. The file uses backend definitions at download start. Observed page changes stop export; backend changes not yet received by this page still need verification.',
     histCancel: 'Cancel query', histCancelled: 'Query cancelled. Click Query to reload.', histTimeout: 'Query exceeded 30 seconds. Narrow the time range and retry.',
-    histCoverage: 'Full visible range: {source} samples, {shown} displayed', histSampled: 'Extrema preserved; zoom reloads detail', histOriginal: 'Original samples',
+    histCoverage: '{source} samples ({shown} shown)', histSampled: 'Peak-preserving · zoom in for full detail', histOriginal: 'Full resolution',
     alarmDelete: 'Delete', alarmClose: 'Close',
     alarmHistoryHint: 'Navigates to the current matching sample, not the first alarm occurrence. Queries raw values with current point definitions; the sample may not be persisted or retained. Check historical quality labels.',
     alarmRulesReading: 'Reading rules', alarmRulesUnverified: 'Rules unverified', alarmRetainedRules: 'Calculated with the last rule list for review; not the complete current alarm status.', alarmWriteVerify: 'Save/delete outcome needs verification. Read the rules again and check before repeating the operation; rereading never saves or deletes.',
@@ -266,7 +271,7 @@ const I18N: Record<Lang, Record<string, string>> = {
     write: 'Write', valuePh: 'value', writeErrEmpty: 'Enter a value', writeErrNaN: 'Enter a valid number', writeOk: 'Written',
     noRegisters: 'No registers (import MBS/MBP via API)',
     settingsTitle: 'Settings', settingsSub: 'Appearance, language & data',
-    tabLive: 'Live', tabHistory: 'History', tabCurve: 'Curve', tabFirmware: 'Firmware', tabRaw: 'Diagnostics', histTable: 'Table',
+    tabLive: 'Live', tabDashboard: 'Dashboard', tabHistory: 'History', tabCurve: 'Curve', tabFirmware: 'Firmware', tabRaw: 'Diagnostics', tabAdmin: 'Backend', adminPoints: 'Points & Groups', histTable: 'Table',
     groupCount: '{n} groups',
     newGroup: 'New Group', importPointBook: 'Import points', exportPointBook: 'Export points', editGroup: 'Edit Group', groupName: 'Name', slaveId: 'Slave ID', functionCode: 'Function', startAddress: 'Start addr', quantity: 'Quantity', edit: 'Edit', save: 'Save', fcReadCoils: 'Read Coils', fcReadDiscrete: 'Read Discrete Inputs', fcReadHolding: 'Read Holding', fcReadInput: 'Read Input',
     histHint: 'Last 1 hour', histStart: 'Start', histEnd: 'End', histQuery: 'Query', histLoading: 'Loading…', histPrev: 'Prev', histNext: 'Next', histFirst: 'First', histLast: 'Last', histTotal: '{n} rows', histPage: 'Page {x}/{y}', noHistory: 'No history data', colTime: 'Time', histTruncated: 'Too many rows, showing latest {n}', histIdle: 'Select a time range and click Query', histEmpty: 'No history data in this range', histError: 'Query failed', histRangeInvalid: 'Start time must be before end time', histLast1h: 'Last 1h', histLast6h: 'Last 6h', histLast24h: 'Last 24h', histToday: 'Today', histQuick: 'Quick', selectRegisters: 'Select registers', selectAll: 'Select all', clearAll: 'Clear', histNoRegs: 'No registers selected', curveHint: 'Last 1 hour', curveReset: 'Reset zoom', curveZoomHint: 'Drag top-left→bottom-right to zoom in; drag back to reset', firmwareHint: 'No firmware uploaded yet', fwUpload: 'Upload firmware', fwAbort: 'Abort', fwState: 'State', fwUpgrade: 'Upgrade', fwUploaded: 'Firmware uploaded', fwUploadErr: 'Upload failed', fwStarted: 'Upgrade started', fwUpgradeErr: 'Upgrade failed', fwDelete: 'Delete', fwDeleted: 'Firmware deleted', fwDeleteErr: 'Delete failed', confirmDeleteFirmware: 'Delete firmware {name}?',
@@ -506,6 +511,8 @@ export default function App() {
   const [latest, setLatest] = useState<Record<string, LatestValue>>({})
   const [groupErrors, setGroupErrors] = useState<Record<number, string>>({})
   const [showAdd, setShowAdd] = useState(false)
+  const [cloneSourceId, setCloneSourceId] = useState<number | null>(null)
+  useEffect(() => { if (!showAdd) setCloneSourceId(null) }, [showAdd])
   const [realtime, setRealtime] = useState<{ status: RealtimeStatus; attempt: number }>({ status: 'connecting', attempt: 0 })
   const [deviceConnected, setDeviceConnected] = useState<Record<number, boolean>>({})
   const [view, setView] = useState<'monitor' | 'database'>('monitor')
@@ -703,6 +710,55 @@ export default function App() {
     }
     setShowAdd(false); refreshDevices(); operation.setNotice({ error: false, text: t('operationOk') })
   }, [refreshDevices])
+  const cloneDevice = useCallback(async (sourceId: number, f: DeviceFields, options: DeviceCloneOptions) => {
+    if (!f.name || (f.transport !== 'rtu' && !f.ip)) return
+    let result: any
+    try {
+      result = await api.post(`/api/monitor_objects/${sourceId}/clone`, {
+        ...f,
+        isActive: options.isActive,
+        copyGroups: options.copyGroups,
+        syncGroupSlaveId: options.syncGroupSlaveId,
+        copyRules: options.copyRules,
+      })
+    } catch (error) {
+      const blocked = configurationWriteBlocked(error, true)
+      if (blocked) throw blocked
+      if (error instanceof Error && /^HTTP (400|403|404|409|413|415)\b/.test(error.message)) throw error
+      throw new Error('复制设备结果待核实，请核对设备列表，勿重复提交。')
+    }
+    let clonedWidgets = 0
+    if (options.copyDashboard && result?.device?.id && result?.registerIdMap) {
+      try {
+        const raw = localStorage.getItem('ps-dashboard-v1-' + sourceId)
+        if (raw) {
+          const parsed = JSON.parse(raw)
+          if (parsed?.version === 1 && Array.isArray(parsed.widgets) && parsed.widgets.length) {
+            const map = result.registerIdMap as Record<string, number>
+            const remapped = parsed.widgets.map((w: any, idx: number) => ({
+              ...w,
+              id: `w_${Date.now().toString(36)}_${idx}_${Math.random().toString(36).slice(2, 6)}`,
+              registerId: w.registerId != null && Object.hasOwn(map, w.registerId) ? map[w.registerId] : null,
+            }))
+            localStorage.setItem('ps-dashboard-v1-' + result.device.id, JSON.stringify({ version: 1, updatedAt: new Date().toISOString(), widgets: remapped }))
+            clonedWidgets = remapped.length
+          }
+        }
+      } catch { /* Dashboard copy is best-effort. */ }
+    }
+    setShowAdd(false)
+    setCloneSourceId(null)
+    refreshDevices()
+    if (result?.device?.id) { setSelectedId(result.device.id); setView('monitor') }
+    const s = result?.summary
+    const parts = [lang === 'en' ? `Cloned "${f.name}"` : `已复制创建「${f.name}」`]
+    if (s?.groups) parts.push(lang === 'en' ? `${s.groups} groups` : `${s.groups} 分组`)
+    if (s?.registers) parts.push(lang === 'en' ? `${s.registers} pts` : `${s.registers} 点位`)
+    if (s?.rules) parts.push(lang === 'en' ? `${s.rules} rules` : `${s.rules} 告警`)
+    if (clonedWidgets) parts.push(lang === 'en' ? `${clonedWidgets} widgets` : `${clonedWidgets} 看板组件`)
+    if (Array.isArray(result?.warnings) && result.warnings.length) parts.push(...result.warnings)
+    operation.setNotice({ error: false, text: parts.join(' · ') })
+  }, [refreshDevices, lang])
   const toggleDevice = async (id: number) => {
     await operation.run(async () => {
       const expected = captureActivation(devices.find(value => value.id === id))
@@ -755,8 +811,25 @@ export default function App() {
     catch { operation.setNotice({ error: true, text: t('orderSaveFailed') }) }
   }
 
+  const desktopShell = isTauriDesktop()
+  const resolvedTheme: 'light' | 'dark' = theme === 'dark' || (theme === 'system' && typeof document !== 'undefined' && document.documentElement.dataset.theme === 'dark') ? 'dark' : 'light'
+  const desktopSubtitle = view === 'database' ? t('tabDatabase') : (selected?.name ?? null)
+
   return (
-    <div className={'shell' + (collapsed ? ' nav-collapsed' : '')}>
+    <div className={'app-viewport' + (desktopShell ? ' is-desktop-app' : '')}>
+      {desktopShell && (
+        <DesktopTitlebar
+          title={t('brand')}
+          subtitle={desktopSubtitle}
+          collapsed={collapsed}
+          onToggleSidebar={() => setCollapsed(!collapsed)}
+          theme={resolvedTheme}
+          onToggleTheme={() => setTheme(resolvedTheme === 'dark' ? 'light' : 'dark')}
+          onOpenSettings={() => { setSettingsSection('general'); setShowSettings(true) }}
+          english={lang === 'en'}
+        />
+      )}
+      <div className={'shell' + (collapsed ? ' nav-collapsed' : '')}>
       {!collapsed && <button className="sidebar-backdrop" aria-label={t('collapseNav')} onClick={() => setCollapsed(true)} />}
       <aside className={'sidebar' + (collapsed ? ' collapsed' : '')}>
         <div className="sidebar-header">
@@ -764,7 +837,6 @@ export default function App() {
             {!collapsed && (
               <div>
                 <div className="brand"><span className="brand-mark" aria-hidden="true">∿</span>{t('brand')}</div>
-                <div className="brand-sub">{t('brandSub')}</div>
               </div>
             )}
             <button className="collapse-btn" aria-label={t(collapsed ? 'expandNav' : 'collapseNav')} aria-expanded={!collapsed} onClick={() => setCollapsed(!collapsed)}>{collapsed ? '»' : '«'}</button>
@@ -772,11 +844,15 @@ export default function App() {
         </div>
         {!collapsed && (
           <>
-            <button className="btn primary new-device-btn" onClick={() => setShowAdd(true)}>＋ {t('newDevice')}</button>
-            <input className="device-search" disabled={sortingDevices} aria-label={t('searchDevices')} placeholder={t('searchDevices')} value={deviceSearch} onChange={(e) => setDeviceSearch(e.target.value)} />
-            <div className="sidebar-section">{t('devices')} · {devices.length.toString().padStart(2, '0')}<button className="sort-devices-btn" aria-pressed={sortingDevices} onClick={() => { setSortingDevices(!sortingDevices); setDraggedDevice(null); setDropTarget(null) }}>{t(sortingDevices ? 'finishSorting' : 'sortDevices')}</button></div>
+            <div className="sidebar-nav-wrap">
+              <GlobalTabBar t={t} view={view} onChange={next => { if (!canNavigate(next)) return; if (next === 'database') setDataTarget(null); setView(next) }} />
+            </div>
+            <div className="sidebar-controls">
+              <button className="btn primary new-device-btn" onClick={() => { setCloneSourceId(null); setShowAdd(true) }}>＋ {t('newDevice')}</button>
+              <input className="device-search" disabled={sortingDevices} aria-label={t('searchDevices')} placeholder={t('searchDevices')} value={deviceSearch} onChange={(e) => setDeviceSearch(e.target.value)} />
+            </div>
+            <div className="sidebar-section"><span>{t('devices')} · {devices.length.toString().padStart(2, '0')}</span><button className="sort-devices-btn" aria-pressed={sortingDevices} onClick={() => { setSortingDevices(!sortingDevices); setDraggedDevice(null); setDropTarget(null) }}>{t(sortingDevices ? 'finishSorting' : 'sortDevices')}</button></div>
             {sortingDevices && <p className="device-sort-hint">{t('sortingHint')}</p>}
-            <p className="chart-hint diagnostic-source-note" style={{ padding: '0 8px' }}>{t('diagnosticSourceNote')}</p>
             <div className="device-list">
               {visibleDevices.map((d, index) => (
                 <div key={d.id} data-device-id={d.id} className={'device-item' + (selectedId === d.id ? ' active' : '') + (draggedDevice === d.id ? ' dragging' : '') + (dropTarget === d.id ? ' drop-target' : '')}>
@@ -815,9 +891,16 @@ export default function App() {
               {devices.length > 0 && deviceLoading && <div className="device-sub" role="status" style={{ padding: 8 }}>{t('deviceListRefreshing')}</div>}
               {devices.length > 0 && visibleDevices.length === 0 && <div className="device-sub" style={{ padding: 12 }}>{t('noSearchResults')}</div>}
             </div>
+            <div className="diagnostic-source-note sr-only">{t('diagnosticSourceNote')}</div>
           </>
         )}
         <div className="sidebar-footer">
+          {!collapsed && realtime.status !== 'connected' && (
+            <div className={'sidebar-channel-pill ' + realtime.status} title={t(realtime.status === 'stale' ? 'realtimeStale' : realtime.status === 'disconnected' ? 'realtimeDisconnected' : realtime.status === 'reconnecting' ? 'realtimeReconnecting' : 'realtimeConnecting').replace('{n}', String(realtime.attempt))}>
+              <span className="channel-dot" aria-hidden="true" />
+              <span>{t(realtime.status === 'stale' ? 'realtimeStale' : realtime.status === 'disconnected' ? 'realtimeDisconnected' : realtime.status === 'reconnecting' ? 'realtimeReconnecting' : 'realtimeConnecting').replace('{n}', String(realtime.attempt))}</span>
+            </div>
+          )}
           <button className="settings-btn" onClick={() => { setSettingsSection('general'); setShowSettings(true) }}>
             <span className="ico">⚙</span>
             {!collapsed && <span>{t('settings')}</span>}
@@ -827,22 +910,26 @@ export default function App() {
       </aside>
 
       <main className="main">
-        <div className="mobile-header"><button className="btn" aria-label={t('expandNav')} onClick={() => setCollapsed(false)}>☰ {t('devices')}</button><strong>ProbeStation</strong><button className="btn" aria-label={t('settings')} onClick={() => { setSettingsSection('general'); setShowSettings(true) }}>⚙</button></div>
+        <div className="workspace-topbar">
+          <div className="mobile-header"><button className="btn btn-sm" aria-label={t('expandNav')} onClick={() => setCollapsed(false)}>☰ {t('devices')}</button><strong>ProbeStation</strong><button className="btn btn-sm" aria-label={t('settings')} onClick={() => { setSettingsSection('general'); setShowSettings(true) }}>⚙</button></div>
+          <div className="workspace-topbar-right">
+            <DeviceIssues onNavigate={navigateData} english={lang === 'en'} />
+          </div>
+        </div>
 
         <ConfigLoadNotice deviceError={deviceLoadError} groupError={groupLoadError} english={lang === 'en'} onRetry={() => { refreshDevices(); if (selectedId != null) refreshRegisters(selectedId) }} />
         <RetainedDraftNotice records={retainedDrafts} english={lang === 'en'} onDiscard={discardRetainedDraft} />
-        <DeviceIssues onNavigate={navigateData} english={lang === 'en'} />
-        <GlobalTabBar t={t} view={view} onChange={next => { if (!canNavigate(next)) return; if (next === 'database') setDataTarget(null); setView(next) }} />
         {view === 'database'
           ? <DatabaseView t={t} devices={devices} />
           : (selected
-              ? <DeviceView drafts={draftNavigation} onLeaveDrafts={range => confirmDraftLeave(selected.id, range)} onNavigate={navigateData} configurationReady={groupSnapshot?.objectId === selectedId} deviceListReady={!deviceLoading && deviceLoadError === null} target={dataTarget?.deviceId === selected.id ? dataTarget : null} key={selected.id} t={t} device={selected} connected={realtime.status === 'connected' ? deviceConnected[selected.id] : undefined} groups={groups} latest={latest} groupErrors={groupErrors} realtime={realtime} fallbackOk={fallbackStatus[selected.id]} busy={operation.busy} onToggle={toggleDevice} onEdit={editDevice} onDelete={deleteDevice} onRefresh={refreshRegisters} />
+              ? <DeviceView drafts={draftNavigation} onLeaveDrafts={range => confirmDraftLeave(selected.id, range)} onNavigate={navigateData} configurationReady={groupSnapshot?.objectId === selectedId} deviceListReady={!deviceLoading && deviceLoadError === null} target={dataTarget?.deviceId === selected.id ? dataTarget : null} key={selected.id} t={t} device={selected} connected={realtime.status === 'connected' ? deviceConnected[selected.id] : undefined} groups={groups} latest={latest} groupErrors={groupErrors} realtime={realtime} fallbackOk={fallbackStatus[selected.id]} busy={operation.busy} onToggle={toggleDevice} onEdit={editDevice} onClone={id => { setCloneSourceId(id); setShowAdd(true) }} onDelete={deleteDevice} onRefresh={refreshRegisters} />
               : <EmptyState t={t} onAdd={() => setShowAdd(true)} unverified={deviceLoadError !== null} loading={deviceLoading} />)}
       </main>
 
       <AssistantPanel onNavigate={navigateData} configRevision={aiConfigRevision} onOpenSettings={() => { setSettingsSection('ai'); setShowSettings(true) }} key={selected?.id ?? 'all'} device={selected} onChanged={() => { refreshDevices(); if (selected) refreshRegisters(selected.id) }} />
-      {showAdd && <DeviceModal t={t} initial={null} onClose={() => setShowAdd(false)} onSave={addDevice} />}
+      {showAdd && <DeviceModal t={t} initial={null} existingDevices={devices} defaultCloneSourceId={cloneSourceId} onClone={cloneDevice} onClose={() => { setShowAdd(false); setCloneSourceId(null) }} onSave={addDevice} />}
       {showSettings && <DeferredSettingsModal api={settingsApi} initialSection={settingsSection} onAISaved={() => setAiConfigRevision(v => v + 1)} t={t} theme={theme} setTheme={setTheme} lang={lang} setLang={setLang} onClose={() => setShowSettings(false)} />}
+      </div>
     </div>
   )
 }
@@ -860,84 +947,13 @@ function GlobalTabBar({ t, view, onChange }: { t: T; view: 'monitor' | 'database
   )
 }
 
-function fmtTs(s: string | null | undefined): string {
-  if (!s) return '—'
-  return formatLocalTs(s)
-}
-
-function fmtBytes(n: number | null | undefined): string {
-  if (n == null || !Number.isFinite(n)) return '—'
-  if (n < 1024) return n + ' B'
-  const units = ['KB', 'MB', 'GB', 'TB']
-  let v = n
-  let i = -1
-  do { v /= 1024; i++ } while (v >= 1024 && i < units.length - 1)
-  return v.toFixed(1) + ' ' + units[i]
-}
-
-function DatabaseView({ t, devices }: { t: T; devices: Device[] }) {
-  const [scope, setScope] = useState('all')
-  const device = devices.find(d => String(d.id) === scope) ?? null
-  const requestId = useRef(0)
-  const [stats, setStats] = useState<any>(null)
-  const [loading, setLoading] = useState(false)
-  const [err, setErr] = useState<string | null>(null)
-  const load = useCallback(async () => {
-    const id = ++requestId.current
-    setLoading(true); setErr(null); setStats(null)
-    try {
-      const result = await api.get(device ? '/api/monitor_objects/' + device.id + '/stats' : '/api/stats')
-      if (id === requestId.current) setStats(device ? result : { ...result.history, retention: result.retention })
-    } catch (e: any) { if (id === requestId.current) setErr(e?.message ?? String(e)) }
-    finally { if (id === requestId.current) setLoading(false) }
-  }, [device])
-  useEffect(() => { void load() }, [load])
-
-
-  return (
-    <div className="db-view">
-      <div className="db-head">
-        <div>
-          <div className="db-title">{t('tabDatabase')}</div>
-          <div className="kv" style={{ wordBreak: 'break-all' }}>{device ? device.name + ' · ' + (device.transport === 'rtu' ? device.serialPath : device.ip + ':' + device.port) : '全部设备 / All devices'}</div>
-        </div>
-        <div style={{ flex: 1 }} />
-        <button className="btn" onClick={() => void load()} disabled={loading}>{loading ? '…' : t('dbRefresh')}</button>
-      </div>
-      <div className="toolbar"><label>统计范围 / Scope <select aria-label="统计范围 / Scope" className="hist-input" value={device ? scope : 'all'} onChange={e => setScope(e.target.value)}><option value="all">全部设备 / All devices</option>{devices.map(d => <option key={d.id} value={d.id}>{d.name}</option>)}</select></label></div>
-      {err && <div className="write-msg error">{err}</div>}
-
-      <PersistenceStatus objectId={device?.id ?? null} english={t('cancel') === 'Cancel'} />
-
-      <div className="db-cards">
-        <div className="db-card">
-          <div className="db-card-title">{t('dbHistory')}</div>
-          <div className="db-big">{stats ? Number(stats.totalRows).toLocaleString() : '—'}</div>
-          <div className="kv">{t('dbTotalRows')}</div>
-        </div>
-        <div className="db-card">
-          <div className="db-card-title">{t('dbTimeSpan')}</div>
-          <div className="db-big" style={{ fontSize: 20, lineHeight: 1.4 }}>{stats ? fmtTs(stats.oldestTs) + ' → ' + fmtTs(stats.newestTs) : '—'}</div>
-        </div>
-      </div>
-
-      {stats && stats.bufferPending > 0 && <div className="kv" style={{ marginBottom: 14 }}>{t('dbBufferHint').replace('{n}', String(stats.bufferPending))}</div>}
-
-      <div className="db-section">
-        <div className="db-section-title">{t('dbRetention')}</div>
-        <RetentionSummary retention={stats?.retention} objectId={device?.id ?? null} english={t('cancel') === 'Cancel'} />
-      </div>
-    </div>
-  )
-}
-
-function DeviceView({ drafts, onLeaveDrafts, onNavigate, configurationReady, deviceListReady, target, t, device, connected, groups, latest, groupErrors, realtime, fallbackOk, busy, onToggle, onEdit, onDelete, onRefresh }: {
+function DeviceView({ drafts, onLeaveDrafts, onNavigate, configurationReady, deviceListReady, target, t, device, connected, groups, latest, groupErrors, realtime, fallbackOk, busy, onToggle, onEdit, onClone, onDelete, onRefresh }: {
   configurationReady: boolean; deviceListReady: boolean; target: DataTarget | null; t: T; device: Device; connected: boolean | undefined; groups: DeviceGroup[]; latest: Record<string, LatestValue>; groupErrors: Record<number, string>
   drafts?: DraftNavigation; onLeaveDrafts?: (range: DraftRange) => boolean
   onNavigate: (target: DataTarget) => void
   realtime: { status: RealtimeStatus; attempt: number }
   fallbackOk?: boolean
-  busy: boolean; onToggle: (id: number) => void; onEdit: (id: number, fields: DeviceFields, expected: DeviceEditBaseline) => Promise<void>; onDelete: (id: number) => void; onRefresh: (id: number) => void
+  busy: boolean; onToggle: (id: number) => void; onEdit: (id: number, fields: DeviceFields, expected: DeviceEditBaseline) => Promise<void>; onClone?: (id: number) => void; onDelete: (id: number) => void; onRefresh: (id: number) => void
 }) {
   const draftScope = useMemo(() => drafts?.scope(device.id), [drafts, device.id])
   const [tab, setTab] = useState(0)
@@ -956,33 +972,52 @@ function DeviceView({ drafts, onLeaveDrafts, onNavigate, configurationReady, dev
   const times = groups.flatMap(g => g.registers.map(r => sampleTime(sourceSample(latest, device.id, areaForFunctionCode(g.functionCode), r.startAddress, device.mode === 'slave' ? device.slaveId : g.slaveId)))).filter((v): v is number => v !== null)
   const lastSample = times.length ? Math.max(...times) : null
   const age = sampleAgeSeconds(lastSample, now)
+  const isAdminTab = tab === 7 || tab === 3 || tab === 4 || tab === 5
   return (
     <div className="device-view">
-      <div className="section-eyebrow">{t('overview')}</div>
-      <div className="device-head">
-        <span className="name">{device.name}</span>
-        <span className={'status-badge' + (device.isActive && connected ? ' on' : '')} title={t('diagnosticSourceNote')}>{device.mode === 'slave' ? !device.isActive ? '从站已停止' : connected === undefined ? t('connectionUnverified') : connected ? '从站运行中' : '从站未启动' : !device.isActive ? t('pausedData') : !groups.some(g => g.isActive) ? t('noActiveGroups') : connected === undefined ? t('connectionUnverified') : connected ? t('sampling') : t('connectionPending')}</span>
-        <div style={{ flex: 1 }} />
-        <button className="btn" disabled={busy} onClick={() => onToggle(device.id)}>{device.mode === 'slave' ? device.isActive ? '停止从站' : '启动从站' : device.isActive ? t('disconnect') : t('connect')}</button>
-        <button className="btn" onClick={() => setShowEdit(true)}>{t('edit')}</button>
-        <button className="btn danger" disabled={busy} onClick={() => onDelete(device.id)}>{t('deleteDevice')}</button>
-      </div>
-      <p className="chart-hint diagnostic-source-note">{t('diagnosticSourceNote')}</p>
-      <div className="main-sub">{device.mode === 'slave' ? '从站 / Slave' : '主站 / Master'} · Modbus {device.transport.toUpperCase()} · {device.transport === 'rtu' ? (device.serialPath || 'RTU') : (device.ip + ':' + device.port)} · {t('groupCount').replace('{n}', String(groups.length))} · {t('regCount').replace('{n}', String(registers.length))}</div>
+      <section className="device-header-card">
+        <div className="device-head">
+          <div className="device-title-cluster">
+            <span className="name">{device.name}</span>
+            <span className={'status-badge' + (device.isActive && connected ? ' on' : '')} title={t('diagnosticSourceNote')}>{device.mode === 'slave' ? !device.isActive ? '从站已停止' : connected === undefined ? t('connectionUnverified') : connected ? '从站运行中' : '从站未启动' : !device.isActive ? t('pausedData') : !groups.some(g => g.isActive) ? t('noActiveGroups') : connected === undefined ? t('connectionUnverified') : connected ? t('sampling') : t('connectionPending')}</span>
+            <span className="device-inline-meta">{device.transport.toUpperCase()} · {device.transport === 'rtu' ? (device.serialPath || 'RTU') : (device.ip + ':' + device.port)}</span>
+            <div className="sampling-inline" title={t('ageHint').replace('{n}', String(Math.round(threshold / 1000))) + (lastSample === null ? '' : ' · ' + formatLocalTs(new Date(lastSample).toISOString()))}>
+              <span>{t('lastSample')}: <strong>{lastSample === null ? t('notSampled') : age === null ? t('sampleTimeUnverified') : t('secondsAgo').replace('{n}', String(age))}</strong></span>
+              {groups.some(g => groupErrors[g.id]) && <span className="has-fault"> · {t('faultsLabel')} {groups.filter(g => groupErrors[g.id]).length}</span>}
+            </div>
+          </div>
+          <div className="device-head-actions">
+            <button className="btn btn-sm" disabled={busy} onClick={() => onToggle(device.id)}>{device.mode === 'slave' ? device.isActive ? '停止从站' : '启动从站' : device.isActive ? t('disconnect') : t('connect')}</button>
+          </div>
+        </div>
+        <div className="diagnostic-source-note sr-only">{t('diagnosticSourceNote')}</div>
+      </section>
       {realtime.status !== 'connected' && <div className="connection-notice" role="status">{t(fallbackOk === true ? 'pageConnection' : fallbackOk === false ? 'pageUpdateFailed' : 'pageUpdateTrying')}</div>}
-      <div className="sampling-summary" title={t('ageHint').replace('{n}', String(Math.round(threshold / 1000)))}>
-        <span>{t('lastSample')}: <strong>{lastSample === null ? t('notSampled') : age === null ? t('sampleTimeUnverified') : t('secondsAgo').replace('{n}', String(age))}</strong></span>
-        <span>{lastSample === null ? '—' : formatLocalTs(new Date(lastSample).toISOString())}</span>
-        <span className={groups.some(g => groupErrors[g.id]) ? 'has-fault' : ''}>{t('faultsLabel')}: {groups.filter(g => groupErrors[g.id]).length}</span>
-      </div>
       {device.mode === 'slave' && <DeviceSlaveStatus deviceId={device.id} />}
       <RecordingIntervalNotice deviceId={device.id} />
-      <TabBar tabs={[{ id: 0, label: t('tabLive') }, { id: 1, label: t('liveCurve') }, { id: 2, label: t('tabHistory') }, ...(device.mode === 'slave' ? [] : [{ id: 3, label: t('tabRaw') }, { id: 4, label: t('tabFirmware') }]), { id: 5, label: t('pointCheckTab') }]} active={tab} onChange={next => { if (tab === 0 && next !== 0 && onLeaveDrafts?.('live') === false) return; if (next !== 2) historyNavigation.current!.cancelPending(); setTab(next) }} />
+      <TabBar tabs={[{ id: 0, label: t('tabLive') }, { id: 6, label: t('tabDashboard') }, { id: 1, label: t('liveCurve') }, { id: 2, label: t('tabHistory') }, { id: 7, label: t('tabAdmin') }, ...(device.mode === 'slave' ? [] : [{ id: 3, label: t('tabRaw'), hidden: true }, { id: 4, label: t('tabFirmware'), hidden: true }]), { id: 5, label: t('pointCheckTab'), hidden: true }]} active={isAdminTab ? 7 : tab} onChange={next => { if ((tab === 0 || tab === 7) && next !== tab && onLeaveDrafts?.('live') === false) return; if (next !== 2) historyNavigation.current!.cancelPending(); setTab(next) }} />
       <AlarmPanel configurationReady={configurationReady} onHistory={onNavigate} t={t} device={device} groups={groups} latest={latest} groupErrors={groupErrors} now={now} threshold={threshold} />
+      {isAdminTab && (
+        <div className="admin-subnav" role="tablist" aria-label={t('tabAdmin')}>
+          <div className="admin-subnav-tabs">
+            <button type="button" className={'admin-pill' + (tab === 7 ? ' active' : '')} onClick={() => { if (tab !== 7) setTab(7) }}>{t('adminPoints')}</button>
+            {device.mode !== 'slave' && <button type="button" className={'admin-pill' + (tab === 3 ? ' active' : '')} onClick={() => { if (tab === 7 && onLeaveDrafts?.('live') === false) return; setTab(3) }}>{t('tabRaw')}</button>}
+            {device.mode !== 'slave' && <button type="button" className={'admin-pill' + (tab === 4 ? ' active' : '')} onClick={() => { if (tab === 7 && onLeaveDrafts?.('live') === false) return; setTab(4) }}>{t('tabFirmware')}</button>}
+            <button type="button" className={'admin-pill' + (tab === 5 ? ' active' : '')} onClick={() => { if (tab === 7 && onLeaveDrafts?.('live') === false) return; setTab(5) }}>{t('pointCheckTab')}</button>
+          </div>
+          <div className="admin-subnav-actions">
+            {onClone && <button type="button" className="btn btn-sm" onClick={() => onClone(device.id)}>{t('cancel') === 'Cancel' ? 'Clone Device' : '复制设备'}</button>}
+            <button type="button" className="btn btn-sm" onClick={() => setShowEdit(true)}>{t('editDeviceTitle')}</button>
+            <button type="button" className="btn btn-sm btn-ghost danger" disabled={busy} onClick={() => onDelete(device.id)}>{t('deleteDevice')}</button>
+          </div>
+        </div>
+      )}
       {tab === 0 && <LiveTable configurationReady={configurationReady && deviceListReady} draftScope={draftScope} t={t} device={device} groups={groups} latest={latest} groupErrors={groupErrors} now={now} threshold={threshold} onRefresh={() => onRefresh(device.id)} />}
+      {tab === 7 && <DeferredPointTableAdmin configurationReady={configurationReady && deviceListReady} draftScope={draftScope} t={t} device={device} groups={groups} latest={latest} groupErrors={groupErrors} now={now} threshold={threshold} onRefresh={() => onRefresh(device.id)} />}
+      {tab === 6 && <DeferredDashboardView device={device} groups={groups} latest={latest} groupErrors={groupErrors} now={now} threshold={threshold} english={t('cancel') === 'Cancel'} />}
       {tab === 2 && <HistoryView navigation={historyNavigation.current} memory={queryMemory.current} configurationReady={configurationReady} target={target} t={t} device={device} groups={groups} registers={registers} />}
       {tab === 3 && device.mode !== 'slave' && <RawDataView t={t} device={device} />}
-      {tab === 4 && device.mode !== 'slave' && <FirmwareView t={t} device={device} />}
+      {tab === 4 && device.mode !== 'slave' && <DeferredFirmwareView t={t} device={device} />}
       {tab === 5 && (configurationReady ? <DeferredPointDiagnostics onClose={() => setTab(0)} key={pointCheckContext} deviceId={device.id} points={registers} groups={groups} pointLabels={pointCheckLabels} fetcher={fetchPointDiagnostics} english={t('cancel') === 'Cancel'} /> : <p role="status">{t('pointCheckWaiting')}</p>)}
       <div hidden={tab !== 1}><LiveCurve active={tab === 1} t={t} device={device} groups={groups} latest={latest} groupErrors={groupErrors} threshold={threshold} /></div>
       {showEdit && <DeviceModal draftScope={draftScope} t={t} initial={device} onClose={() => setShowEdit(false)} onSave={async (f, expected) => { if (!expected) throw new Error(t('operationFailed')); await onEdit(device.id, f, expected); setShowEdit(false) }} />}
@@ -990,18 +1025,18 @@ function DeviceView({ drafts, onLeaveDrafts, onNavigate, configurationReady, dev
   )
 }
 
-function TabBar({ tabs, active, onChange }: { tabs: { id: number; label: string }[]; active: number; onChange: (id: number) => void }) {
+function TabBar({ tabs, active, onChange }: { tabs: { id: number; label: string; hidden?: boolean }[]; active: number; onChange: (id: number) => void }) {
   return (
     <div className="tab-bar">
-      {tabs.map(({ id, label }) => (
+      {tabs.filter(item => !item.hidden).map(({ id, label }) => (
         <button key={id} className={'tab' + (active === id ? ' active' : '')} onClick={() => onChange(id)}>{label}</button>
       ))}
     </div>
   )
 }
 
-function LiveTable({ draftScope, t, device, groups, latest, groupErrors, now, threshold, onRefresh, configurationReady = false }: {
-  draftScope?: DraftRegistration; configurationReady?: boolean; t: T; device: Device; groups: DeviceGroup[]; latest: Record<string, LatestValue>; groupErrors: Record<number, string>; now: number; threshold: number; onRefresh: () => void
+function LiveTable({ draftScope, t, device, groups, latest, groupErrors, now, threshold, onRefresh, configurationReady = false, initialConfiguring = false }: {
+  draftScope?: DraftRegistration; configurationReady?: boolean; initialConfiguring?: boolean; t: T; device: Device; groups: DeviceGroup[]; latest: Record<string, LatestValue>; groupErrors: Record<number, string>; now: number; threshold: number; onRefresh: () => void
 }) {
   const [modal, setModal] = useState<null | { mode: 'add' } | { mode: 'edit'; group: DeviceGroup }>(null)
   const [writeReg, setWriteReg] = useState<Register | null>(null)
@@ -1012,7 +1047,7 @@ function LiveTable({ draftScope, t, device, groups, latest, groupErrors, now, th
   const [settingsReg, setSettingsReg] = useState<(Register & { editBaseline: PointEditBaseline }) | null>(null)
   const { rules: alarmRules, ready: alarmRulesReady, error: alarmRuleError, reading: readingAlarmRules, retry: retryAlarmRules } = useAlarmRules(device.id)
   const [alarmReg, setAlarmReg] = useState<Register | null>(null)
-  const [configuring, setConfiguring] = useState(false)
+  const [configuring, setConfiguring] = useState(initialConfiguring)
   const [columns, setColumns] = useDisplayColumns(device.id)
   const shownColumns = { ...columns, type: columns.type, action: configuring || columns.action }
   const showValue = shownColumns.raw || shownColumns.physical
@@ -1100,74 +1135,97 @@ function LiveTable({ draftScope, t, device, groups, latest, groupErrors, now, th
   }))
   const shown = groups.map(g => ({ ...g, registers: g.registers.filter(r => filteredPoints.visibleIds.has(r.id)) })).filter(g => g.registers.length > 0 || !hasPointFilters)
   return (
-    <div>
+    <div className={configuring ? 'live-table-wrap is-admin-points' : 'live-table-wrap is-observe-only'}>
 
       <div className="observation-toolbar">
-        <div className="seg"><button className={!configuring ? 'selected' : ''} aria-pressed={!configuring} onClick={() => setConfiguring(false)}>{t('observe')}</button><button className={configuring ? 'selected' : ''} aria-pressed={configuring} onClick={() => setConfiguring(true)}>{t('configure')}</button></div>
+        <div className="seg seg-small obs-mode-toggle"><button className={!configuring ? 'selected' : ''} aria-pressed={!configuring} onClick={() => setConfiguring(false)}>{t('observe')}</button><button className={configuring ? 'selected' : ''} aria-pressed={configuring} onClick={() => setConfiguring(true)}>{t('configure')}</button></div>
+        {configuring && <>
+          <button className="btn primary btn-sm" onClick={() => setModal({ mode: 'add' })}>＋ {t('newGroup')}</button>
+          <button className="btn btn-sm" disabled={operation.busy || !configurationReady || !snapshotComparisonScope} onClick={chooseBook}>⬆ {t('importPointBook')}</button>
+          <button className="btn btn-sm" onClick={() => window.open('/api/monitor_objects/' + device.id + '/points/book')}>⬇ {t('exportPointBook')}</button>
+          <input ref={bookInputRef} type="file" accept=".xlsx" style={{ display: 'none' }} onChange={(e) => void uploadBook(e)} />
+        </>}
+        <div style={{ flex: 1 }} />
         <ColumnControl t={t} columns={columns} configuring={configuring} onChange={setColumns} />
-        <button className="btn" type="button" disabled={!filteredPoints.visibleIds.size} onClick={() => { try { const value = captureLiveSnapshot({ device, groups, visibleIds: filteredPoints.visibleIds, views, states: pointStates, latest, filters: { search, source: activeSource, mode: pointFilter }, rulesReady: alarmRulesReady, observedAt: now, capturedAt: Date.now(), thresholdMs: threshold }); setSnapshotCapture(Object.freeze({ snapshot: value, scope: snapshotComparisonScope })) } catch (error) { operation.setNotice({ error: true, text: error instanceof Error ? error.message : t('operationFailed') }) } }}>{t('cancel') === 'Cancel' ? 'Freeze current matches' : '冻结当前筛选结果'}</button>
+        <details className="more-actions-menu">
+          <summary className="btn btn-sm btn-ghost">{t('cancel') === 'Cancel' ? 'More ▾' : '更多 ▾'}</summary>
+          <div className="more-actions-popover">
+            <button className="btn btn-sm btn-ghost" type="button" disabled={!filteredPoints.visibleIds.size} onClick={() => { try { const value = captureLiveSnapshot({ device, groups, visibleIds: filteredPoints.visibleIds, views, states: pointStates, latest, filters: { search, source: activeSource, mode: pointFilter }, rulesReady: alarmRulesReady, observedAt: now, capturedAt: Date.now(), thresholdMs: threshold }); setSnapshotCapture(Object.freeze({ snapshot: value, scope: snapshotComparisonScope })) } catch (error) { operation.setNotice({ error: true, text: error instanceof Error ? error.message : t('operationFailed') }) } }}>{t('cancel') === 'Cancel' ? 'Freeze current matches' : '冻结当前筛选结果'}</button>
+          </div>
+        </details>
       </div>
       <LivePointFilters extraFiltered={watchOnly} search={search} source={activeSource} sources={sources} mode={pointFilter} counts={filteredPoints.counts} rulesReady={alarmRulesReady} ruleError={!!alarmRuleError} readingRules={readingAlarmRules} onRetryRules={retryAlarmRules} onSearch={setSearch} onSource={setSourceFilter} onMode={setPointFilter} onClear={() => { setSearch(''); setSourceFilter(''); setPointFilter('all'); setWatchOnly(false) }} english={t('cancel') === 'Cancel'} />
       <LiveWatchList selection={watchSelection} scope={snapshotComparisonScope} only={watchOnly} matches={baseFilteredPoints.visibleIds} groups={groups} deviceSlaveId={deviceSlaveId} t={t} english={t('cancel') === 'Cancel'} onSelect={(scope, ids) => { const selected = captureLiveWatch(scope, ids, groups); if (selected) { setWatchSelection(selected); setWatchOnly(true) } else if (!ids.size) { setWatchSelection(null); setWatchOnly(false) } else { operation.setNotice({ error: true, text: t('cancel') === 'Cancel' ? 'Watch list was not applied: point identity or count could not be verified. Check the point definitions and choose again (up to 32 points).' : '观察清单未应用：点位身份或数量无法核对，请核对点表后重新选择（最多32点）。' }) } }} onOnly={setWatchOnly} onClear={() => { setWatchSelection(null); setWatchOnly(false) }} />
       <LiveSnapshotComparison current={snapshotCapture} scope={snapshotComparisonScope} english={t('cancel') === 'Cancel'} />
       {snapshot && <LiveSnapshotPanel key={snapshot.capturedAt} snapshot={snapshot} close={() => setSnapshotCapture(null)} english={t('cancel') === 'Cancel'} />}
-      {configuring && <div className="toolbar">
-        <button className="btn primary" onClick={() => setModal({ mode: 'add' })}>＋ {t('newGroup')}</button>
-        <button className="btn" disabled={operation.busy || !configurationReady || !snapshotComparisonScope} onClick={chooseBook}>⬆ {t('importPointBook')}</button>
-        <button className="btn" onClick={() => window.open('/api/monitor_objects/' + device.id + '/points/book')}>⬇ {t('exportPointBook')}</button>
-        <input ref={bookInputRef} type="file" accept=".xlsx" style={{ display: 'none' }} onChange={(e) => void uploadBook(e)} />
-      </div>}
       {bookResult && <PointBookImportResult result={bookResult} t={t} onDismiss={() => setBookResult(null)} />}
       {shown.map((g) => {
         const summary = summaries.get(g.id)!
         const configuredSource = device.mode === 'slave' ? device.slaveId : g.slaveId
         return (
         <div key={g.id} className="group-block">
-          <div className="group-data-summary">
-            <span>{t('pointStatus')}: <strong className={summary.status === 'fresh' ? 'group-data-fresh' : summary.status === 'groupCommunicationError' ? 'has-fault' : ''}>{t(device.mode === 'slave' && summary.status === 'groupCommunicationError' ? 'slaveServiceError' : summary.status)}</strong></span>
-            <span title={t('groupTimeHint') + (summary.timestamp === null ? '' : ' · ' + formatLocalTs(new Date(summary.timestamp).toISOString()))}>{t('updatedAt')}: <strong>{summary.ageSeconds === null ? '—' : t('secondsAgo').replace('{n}', String(summary.ageSeconds))}</strong></span>
-          </div>
           <div className="group-head">
             <button className="group-collapse" disabled={hasPointFilters} aria-label={g.name} aria-expanded={hasPointFilters || !collapsed.has(g.id)} onClick={() => toggleCollapse(g.id)}><span className={'group-chevron' + (!hasPointFilters && collapsed.has(g.id) ? ' is-collapsed' : '')}>▾</span></button>
             <button className="group-name group-name-toggle" disabled={hasPointFilters} aria-expanded={hasPointFilters || !collapsed.has(g.id)} onClick={() => toggleCollapse(g.id)}>{g.name}</button>
-            <span className="kv">FC{g.functionCode} · 从站 {validSlaveId(configuredSource) ? configuredSource : '?'} · 起始 {g.startAddress} · {g.quantity} 个</span>
+            <span className="group-meta-pill">FC{g.functionCode} · 从站 {validSlaveId(configuredSource) ? configuredSource : '?'} · 起始 {g.startAddress} · {g.quantity} 个</span>
+            <span className={'group-health-pill ' + summary.status} title={t('groupTimeHint') + (summary.timestamp === null ? '' : ' · ' + formatLocalTs(new Date(summary.timestamp).toISOString()))}>
+              <span className="health-dot" aria-hidden="true" />
+              {t(device.mode === 'slave' && summary.status === 'groupCommunicationError' ? 'slaveServiceError' : summary.status)}
+              {summary.ageSeconds !== null && <span className="group-health-age"> · {t('secondsAgo').replace('{n}', String(summary.ageSeconds))}</span>}
+            </span>
             {groupErrors[g.id] && <span className="group-error" title={groupErrors[g.id]}>⚠ {groupErrors[g.id] === 'Disconnected' ? t('groupDisconnected') : groupErrors[g.id]}</span>}
             <div style={{ flex: 1 }} />
-            <button className="btn" disabled={operation.busy} onClick={() => toggleGroupPause(g.id)}>{g.isActive ? t('pause') : t('resume')}</button>
-            {configuring && <button className="btn" onClick={() => { try { setModal({ mode: 'edit', group: fullGroupForEditing(groups, g.id) }) } catch (e) { operation.setNotice({ error: true, text: e instanceof Error ? e.message : t('operationFailed') }) } }}>{t('edit')}</button>}
-            {configuring && <button className="btn danger" disabled={operation.busy || !configurationReady} onClick={() => deleteGroup(g.id)}>{t('deleteGroup')}</button>}
+            <button className="btn btn-sm btn-ghost" disabled={operation.busy} onClick={() => toggleGroupPause(g.id)}>{g.isActive ? t('pause') : t('resume')}</button>
+            {configuring && <button className="btn btn-sm" onClick={() => { try { setModal({ mode: 'edit', group: fullGroupForEditing(groups, g.id) }) } catch (e) { operation.setNotice({ error: true, text: e instanceof Error ? e.message : t('operationFailed') }) } }}>{t('edit')}</button>}
+            {configuring && <button className="btn btn-sm danger" disabled={operation.busy || !configurationReady} onClick={() => deleteGroup(g.id)}>{t('deleteGroup')}</button>}
           </div>
           <GroupFold collapsed={!hasPointFilters && collapsed.has(g.id)}>{() => (<div className="register-table-scroll" key={pointFilterKey}><table className="reg realtime-table" style={{ minWidth: tableWidth }}>
             <colgroup>{shownColumns.address && <col className="rt-address" />}<col className="rt-description" />{shownColumns.type && <col className="rt-type" />}{showValue && <col className="rt-value" />}{shownColumns.action && <col className="rt-action" />}</colgroup>
-            <thead><tr>{shownColumns.address && <th>{t('colAddr')}</th>}<th>{t('colAlias')}</th>{shownColumns.type && <th>{t('colType')}</th>}{showValue && <th className="rt-numeric-cell"><div className="rt-value-stack"><div className="rt-value-line"><span className="rt-value-heading">{t('colValue')}</span></div></div></th>}{shownColumns.action && <th className="rt-action-cell">{t(configuring ? 'pointSettings' : 'write')}</th>}</tr></thead>
+            <thead><tr>{shownColumns.address && <th>{t('colAddr')}</th>}<th>{t('colAlias')}</th>{shownColumns.type && <th>{t('colType')}</th>}{showValue && <th className="rt-numeric-cell">{t('colValue')}</th>}{shownColumns.action && <th className="rt-action-cell">{t(configuring ? 'pointSettings' : 'write')}</th>}</tr></thead>
             <VirtualTableBody items={g.registers} columns={columnCount}>
               {(r) => {
                 const rv = views.get(r.id)
                 const { health: state, alarmActive } = pointStates.get(r.id)!
                 // A configured command does not require a successful prior read. Binding is checked by the write protocol.
                 const writable = device.mode === 'master' && g.functionCode === 3 && r.startAddress >= g.startAddress && r.startAddress + registerWidth(r.dataType) <= g.startAddress + g.quantity && !g.registers.some(other => other.id !== r.id && other.startAddress < r.startAddress && other.startAddress + registerWidth(other.dataType) > r.startAddress)
+                const hasTransform = (r.factor ?? 1) !== 1 || (r.offset ?? 0) !== 0 || !!r.unit || !!r.enumJson || r.decimalPlaces != null || r.dataType.startsWith('hex') || r.dataType.startsWith('bin')
+                const singleIdentical = shownColumns.raw && shownColumns.physical && !hasTransform
                 return (
-                  <tr key={r.id} data-register-id={r.id}>
-                    {shownColumns.address && <td className="kv" data-label={t('colAddr')}>{r.startAddress}</td>}
+                  <tr key={r.id} data-register-id={r.id} className={alarmActive ? 'row-alarm' : undefined}>
+                    {shownColumns.address && <td className="kv rt-addr-cell" data-label={t('colAddr')}>{r.startAddress}</td>}
                     <td className="rt-description-cell">{configuring ? <AliasCell point={r} group={g} device={device} placeholder={t('colAlias')} put={(url, body, signal) => request(url, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal })} get={(url, signal) => request(url, { signal })} onRefresh={onRefresh} /> : <span className="rt-name" title={`${r.alias || '—'} · #${r.id} · FC${g.functionCode} · ${r.startAddress}`}>{r.alias || '—'}</span>}</td>
                     {shownColumns.type && <td data-label={t('colType')}><span className="point-type">{r.dataType}</span></td>}
                     {showValue && <td data-label={t('colValue')} className={'value rt-numeric-cell rt-stacked-cell' + (state.stale ? ' stale-value' : '') + (alarmActive ? ' alarm-value' : '')}>
-                      <div className="rt-value-stack">
-                        {shownColumns.raw && <div className="rt-value-line" title={(rv?.value ?? '—') + '\n' + (rv?.covered ? t('valueCovered') : rv?.invalid ? t('valueShort') : writable ? t('valueHint') : t('readOnly'))} onDoubleClick={writable ? () => setWriteReg(r) : undefined}>
-                          <span className="rt-value-label">{t('colRawValue')}</span>
+                      {singleIdentical ? (
+                        <div className="rt-value-single" title={(rv?.value ?? '—') + '\n' + (rv?.covered ? t('valueCovered') : rv?.invalid ? t('valueShort') : writable ? t('valueHint') : t('readOnly'))} onDoubleClick={writable ? () => setWriteReg(r) : undefined}>
                           <ValueReading value={rv?.value ?? null} fresh={!state.stale && !rv?.invalid && !rv?.covered} identity={JSON.stringify([r.id, r.dataType, r.decimalPlaces])} />
-                        </div>}
-                        {shownColumns.physical && <div className="rt-value-line rt-physical-line" title={(rv?.label ? rv.label + '\n' : '') + (rv?.covered ? t('valueCovered') : rv?.invalid ? t('valueShort') : rv?.physical?.issue ? t(({ precision: 'physicalPrecision', invalid: 'physicalInvalid', raw: 'physicalRaw' })[rv.physical.issue]) : t('physicalFormula').replace('{factor}', String(r.factor ?? 1)).replace('{offset}', String(r.offset ?? 0)) + (r.unit ? ' · ' + r.unit : ''))}>
-                          <span className="rt-value-label">{t('colPhysicalValue')}</span>
-                          <ValueReading value={rv?.physical?.value ?? null} fresh={!state.stale && !rv?.invalid && !rv?.covered} identity={JSON.stringify([r.id, r.dataType, r.decimalPlaces, r.factor, r.offset, r.unit])} />
-                          <span className="rt-value-suffix">
+                        </div>
+                      ) : (
+                        <div className="rt-value-inline-pair">
+                          {shownColumns.physical && <div className="rt-value-primary" title={(rv?.label ? rv.label + '\n' : '') + (rv?.covered ? t('valueCovered') : rv?.invalid ? t('valueShort') : rv?.physical?.issue ? t(({ precision: 'physicalPrecision', invalid: 'physicalInvalid', raw: 'physicalRaw' })[rv.physical.issue]) : t('physicalFormula').replace('{factor}', String(r.factor ?? 1)).replace('{offset}', String(r.offset ?? 0)) + (r.unit ? ' · ' + r.unit : ''))} onDoubleClick={writable ? () => setWriteReg(r) : undefined}>
+                            <ValueReading value={rv?.physical?.value ?? null} fresh={!state.stale && !rv?.invalid && !rv?.covered} identity={JSON.stringify([r.id, r.dataType, r.decimalPlaces, r.factor, r.offset, r.unit])} />
                             {rv?.physical?.value != null && r.unit && <span className="rt-unit">{r.unit}</span>}
                             {rv?.label && <span className="rt-inline-enum">{rv.label}</span>}
-                          </span>
-                        </div>}
-                      </div>
+                          </div>}
+                          {shownColumns.raw && <div className={'rt-value-secondary' + (!shownColumns.physical ? ' is-sole' : '')} title={(rv?.value ?? '—') + '\n' + (rv?.covered ? t('valueCovered') : rv?.invalid ? t('valueShort') : writable ? t('valueHint') : t('readOnly'))} onDoubleClick={writable ? () => setWriteReg(r) : undefined}>
+                            {shownColumns.physical && <span className="rt-raw-tag">RAW</span>}
+                            <ValueReading value={rv?.value ?? null} fresh={!state.stale && !rv?.invalid && !rv?.covered} identity={JSON.stringify([r.id, r.dataType, r.decimalPlaces])} />
+                          </div>}
+                        </div>
+                      )}
                     </td>}
-                    {shownColumns.action && <td className="rt-action-cell" data-label={t(configuring ? 'pointSettings' : 'write')}>{configuring ? <div className="point-config-actions"><button className="btn" disabled={rv?.covered} title={rv?.covered ? t('valueCovered') : t('pointSettings')} onClick={() => { try { setSettingsReg({ ...r, editBaseline: capturePointEditBaseline(r, g, device) }) } catch { operation.setNotice({ error: true, text: t('operationFailed') }) } }}>{t('pointSettingsAction')}</button><button className="btn" disabled={rv?.covered} title={t('alarmRules')} onClick={() => setAlarmReg(r)}>{t('alarmLabel')}</button></div> : writable ? <button className="btn" onClick={() => setWriteReg(r)}>{t('write')}</button> : <span className="kv">{[2, 4].includes(g.functionCode) ? t('readOnly') : '—'}</span>}</td>}
+                    {shownColumns.action && <td className="rt-action-cell" data-label={t(configuring ? 'pointSettings' : 'write')}>
+                      {configuring ? (
+                        <div className="point-row-actions">
+                          <button className="btn btn-sm" disabled={rv?.covered} title={rv?.covered ? t('valueCovered') : t('pointSettings')} onClick={() => { try { setSettingsReg({ ...r, editBaseline: capturePointEditBaseline(r, g, device) }) } catch { operation.setNotice({ error: true, text: t('operationFailed') }) } }}>{t('pointSettingsAction')}</button>
+                          <button className="btn btn-sm" disabled={rv?.covered} title={t('alarmRules')} onClick={() => setAlarmReg(r)}>{t('alarmLabel')}</button>
+                        </div>
+                      ) : writable ? (
+                        <button className="btn btn-sm" onClick={() => setWriteReg(r)}>{t('write')}</button>
+                      ) : (
+                        <span className="kv">{[2, 4].includes(g.functionCode) ? t('readOnly') : '—'}</span>
+                      )}
+                    </td>}
                   </tr>
                 )
               }}
@@ -1227,11 +1285,12 @@ function useRegisterSelection(deviceId: number, registers: Register[]): [Set<num
   return [selected, update]
 }
 
-function deriveHistoryRows(pts: HistoryPoint[], registers: Register[], selectedRegisters: Register[], valueMode: ValueMode): Array<{ ts: string; values: Record<number, string> }> {
+interface HistoryCellValue { text: string; verification: 'verified' | 'unverified' | 'unknown'; label: string }
+function deriveHistoryRows(pts: HistoryPoint[], registers: Register[], selectedRegisters: Register[], valueMode: ValueMode): Array<{ ts: string; values: Record<number, HistoryCellValue> }> {
   const buckets = new Map<string, HistoryPoint[]>()
   for (const p of pts) { const ts = p.timestampMs != null ? new Date(p.timestampMs).toISOString() : p.ts; if (!buckets.has(ts)) buckets.set(ts, []); buckets.get(ts)!.push(p) }
   return [...buckets].map(([ts, points]) => {
-    const values: Record<number, string> = {}
+    const values: Record<number, HistoryCellValue> = {}
     for (const r of selectedRegisters) {
       const decoded = decodeHistoricalSample(r, points.filter(p => p.area === areaForFunctionCode(r.functionCode)))
       const d = decoded.value
@@ -1243,7 +1302,7 @@ function deriveHistoryRows(pts: HistoryPoint[], registers: Register[], selectedR
           text = (physical == null ? '—' : physical + (r.unit ? ' ' + r.unit : '')) + (label ? ' → ' + label : '')
         } else text = displayNumber(d)
       }
-      values[r.id] = text + ' [' + historyVerificationLabel[decoded.verification] + ']'
+      values[r.id] = { text, verification: decoded.verification, label: historyVerificationLabel[decoded.verification] }
     }
     return { ts, values }
   })
@@ -1298,6 +1357,16 @@ function HistoryView({ navigation, memory, configurationReady, target, t, device
   useEffect(() => { if (noCurvePoints) setCurveRange(null) }, [noCurvePoints])
   const plan = useMemo(() => valid && configurationReady && contextKey !== null ? historyQueryPlan({ objectId: device.id, start: queryStart, end: queryEnd, mode, page, registerIds: requestSelectionKey ? requestSelectionKey.split(',').map(Number) : [], contextKey, revision: refresh }) : null, [device.id, queryStart, queryEnd, valid, configurationReady, contextKey, mode, page, requestSelectionKey, refresh])
   const { data, status: currentStatus, error, contextChanged } = historyReadView(plan, readState)
+  const baseChartKey = JSON.stringify([contextKey, startMs, endMs, requestSelectionKey, refresh])
+  const retainedChart = useRef<{ key: string; series: HistorySeries[]; pts: HistoryPoint[] } | null>(null)
+  if (mode === 'chart' && currentStatus === 'done' && data?.series) {
+    retainedChart.current = { key: baseChartKey, series: data.series, pts: data.points }
+  } else if (retainedChart.current && retainedChart.current.key !== baseChartKey) {
+    retainedChart.current = null
+  }
+  const chartRefining = mode === 'chart' && currentStatus === 'loading' && !!curveRange && retainedChart.current?.key === baseChartKey
+  const chartSourceSeries = chartRefining ? retainedChart.current!.series : data?.series
+  const chartSourcePts = chartRefining ? retainedChart.current!.pts : (data?.points ?? [])
   useEffect(() => {
     const task = startHistoryQuery<HistoryPayload>(plan, async (url, signal) => {
       const response = await request(url, { signal }), points: HistoryPoint[] = response.points ?? []
@@ -1321,26 +1390,27 @@ function HistoryView({ navigation, memory, configurationReady, target, t, device
   }
   const errorText = error instanceof HistoryQueryTimeoutError ? t('histTimeout') : error instanceof Error ? error.message : error == null ? null : String(error)
   return <div className="history-view">
-    <div className="toolbar">
-      <div className="seg"><button className={mode === 'table' ? 'selected' : ''} onClick={() => { setMode('table'); setPage(0) }}>{t('histTable')}</button><button className={mode === 'chart' ? 'selected' : ''} onClick={() => { setMode('chart'); setPage(0) }}>{t('tabCurve')}</button></div>
-      <ValueModeControl t={t} value={valueMode} onChange={setValueMode} />
-      <RegisterSelectButton t={t} groups={groups} deviceSlaveId={device.mode === 'slave' ? device.slaveId : undefined} selected={selected} onApply={ids => { cancelNavigation(); setSelected(ids) }} />
-      <div style={{ flex: 1 }} />
-      <button className="btn" disabled={!exportContext || !valid || selected.size === 0 || currentStatus === 'loading'} onClick={() => beginExport('full')}>{t('histExportFull')}</button>
-      {mode === 'chart' && <button className="btn" disabled={!exportContext || !valid || selected.size === 0 || !curveRange || currentStatus !== 'done'} onClick={() => beginExport('viewport')}>{t('histExportViewport')}</button>}
-    </div>
-    <p className="chart-hint" role="note">{t('histIntegrityHint')}</p>
+    <section className="history-control-card">
+      <div className="toolbar history-primary-bar">
+        <div className="seg"><button className={mode === 'table' ? 'selected' : ''} onClick={() => { setMode('table'); setPage(0) }}>{t('histTable')}</button><button className={mode === 'chart' ? 'selected' : ''} onClick={() => { setMode('chart'); setPage(0) }}>{t('tabCurve')}</button></div>
+        <ValueModeControl t={t} value={valueMode} onChange={setValueMode} />
+        <RegisterSelectButton t={t} groups={groups} deviceSlaveId={device.mode === 'slave' ? device.slaveId : undefined} selected={selected} onApply={ids => { cancelNavigation(); setSelected(ids) }} />
+        <div className="hist-quick history-presets">
+          {[5, 30, 60, 360, 1440, 0].map(minutes => <button key={minutes} className={'btn btn-sm' + (preset === minutes ? ' selected' : '')} onClick={() => applyPreset(minutes)}>{minutes === 0 ? t('histToday') : minutes < 60 ? `${minutes}m` : `${minutes / 60}h`}</button>)}
+        </div>
+        <div style={{ flex: 1 }} />
+        <button className="btn" disabled={!exportContext || !valid || selected.size === 0 || currentStatus === 'loading'} onClick={() => beginExport('full')}>{t('histExportFull')}</button>
+        {mode === 'chart' && <button className="btn" disabled={!exportContext || !valid || selected.size === 0 || !curveRange || currentStatus !== 'done'} onClick={() => beginExport('viewport')}>{t('histExportViewport')}</button>}
+      </div>
+      <HistoryTimeRange range={range} onEdit={(field, text) => { const next = editHistoryTime(range, field, text); if (next === range) return; setPreset(null); setRange(next); setCurveRange(null); setPage(0) }} onZone={zone => setRange(previous => changeHistoryInputZone(previous, zone))} english={t('cancel') === 'Cancel'}>
+        <button className="btn primary" disabled={!plan || currentStatus === 'loading'} onClick={() => { cancelNavigation(); setRefresh(v => v + 1) }}>{t(currentStatus === 'loading' ? 'histLoading' : 'histQuery')}</button>
+        {currentStatus === 'loading' && <button className="btn" onClick={() => { cancelNavigation(); queryTask.current?.cancel() }}>{t('histCancel')}</button>}
+      </HistoryTimeRange>
+    </section>
+    <p className="sr-only" role="note">{t('histIntegrityHint')}</p>
     <HistoryReadNotice reason={!configurationReady ? 'waiting' : contextKey === null ? 'invalid' : contextChanged ? 'changed' : null} english={t('cancel') === 'Cancel'} />
     {target?.deviceId === device.id && target.view === 'history' && target.pointSource === undefined && <p className="chart-hint" role="status">{t('cancel') === 'Cancel' ? 'Link source unverified; current configuration only.' : '引用来源未核验；仅按当前配置。'}</p>}
     {navigationNotice && <p className={'chart-hint' + (navigationNotice.kind !== 'waiting' ? ' warn' : '')} role={navigationNotice.kind === 'waiting' ? 'status' : 'alert'}>{t(navigationNotice.kind === 'waiting' ? 'histNavigationWaiting' : navigationNotice.kind === 'missing' ? 'histNavigationMissing' : navigationNotice.kind === 'changed' ? 'histNavigationChanged' : 'histNavigationInvalid').replace('{id}', String(navigationNotice.id ?? ''))}</p>}
-    {valueMode === 'physical' && <p className="chart-hint">{t('physicalHistoryHint')}</p>}
-    <div className="hist-quick history-presets">
-      {[5, 30, 60, 360, 1440, 0].map(minutes => <button key={minutes} className={'btn' + (preset === minutes ? ' selected' : '')} onClick={() => applyPreset(minutes)}>{minutes === 0 ? t('histToday') + (t('cancel') === 'Cancel' ? ' (local)' : '（本地）') : minutes < 60 ? t('histMinutes').replace('{n}', String(minutes)) : t('histHours').replace('{n}', String(minutes / 60))}</button>)}
-    </div>
-    <HistoryTimeRange range={range} onEdit={(field, text) => { const next = editHistoryTime(range, field, text); if (next === range) return; setPreset(null); setRange(next); setCurveRange(null); setPage(0) }} onZone={zone => setRange(previous => changeHistoryInputZone(previous, zone))} english={t('cancel') === 'Cancel'}>
-      <button className="btn primary" disabled={!plan || currentStatus === 'loading'} onClick={() => { cancelNavigation(); setRefresh(v => v + 1) }}>{t(currentStatus === 'loading' ? 'histLoading' : 'histQuery')}</button>
-      {currentStatus === 'loading' && <button className="btn" onClick={() => { cancelNavigation(); queryTask.current?.cancel() }}>{t('histCancel')}</button>}
-    </HistoryTimeRange>
     <HistoryQueryMemoryPanel memory={memory} context={memoryContext} ready={configurationReady} canSave={valid && selectedRegisters.length > 0} canViewport={valid && mode === 'chart' && !!curveRange} english={t('cancel') === 'Cancel'}
       onSave={(name, scope) => {
         const captured = scope === 'viewport' ? (mode === 'chart' ? curveRange : null) : { start: startMs, end: endMs }
@@ -1356,15 +1426,15 @@ function HistoryView({ navigation, memory, configurationReady, target, t, device
     {mode === 'chart' && configurationReady && contextKey !== null && <HistoryCurveSelection plan={curveSelection} pointLabels={pointLabels} onTable={() => { cancelNavigation(); setMode('table'); setPage(0) }} english={t('cancel') === 'Cancel'} />}
     {mode === 'chart' && currentStatus === 'done' && data?.sourceSamples !== undefined && <p className="chart-hint" role="status">{t('histCoverage').replace('{source}', String(data.sourceSamples)).replace('{shown}', String(data.displayedSamples))} · {t(data.downsampled ? 'histSampled' : 'histOriginal')}</p>}
     {valid && mode === 'chart' && currentStatus === 'done' && data?.series && <HistoryQualitySummary series={data.series} registers={registers} pointLabels={pointLabels} t={t} />}
-    {!valid ? <div className="hist-empty warn">{t('histRangeInvalid')}</div> : !configurationReady || contextKey === null || noCurvePoints ? null : mode === 'chart' ? <ChartBody queryContextKey={contextKey} key={navigationRevision} pointLabels={pointLabels} sourceSeries={data?.series} onViewportChange={view => { cancelNavigation(); setCurveRange(view) }} valueMode={valueMode} t={t} registers={registers} selected={curveSelected} pts={data?.points ?? []} status={currentStatus} error={errorText} range={{ start: startMs, end: endMs }} /> : <>
+    {!valid ? <div className="hist-empty warn">{t('histRangeInvalid')}</div> : !configurationReady || contextKey === null || noCurvePoints ? null : mode === 'chart' ? <ChartBody queryContextKey={contextKey} key={navigationRevision} pointLabels={pointLabels} sourceSeries={chartSourceSeries} refining={chartRefining} onViewportChange={view => { cancelNavigation(); setCurveRange(view) }} valueMode={valueMode} t={t} registers={registers} selected={curveSelected} pts={chartSourcePts} status={chartRefining ? 'done' : currentStatus} error={errorText} range={{ start: startMs, end: endMs }} /> : <>
       {currentStatus === 'loading' && <div className="hist-empty" role="status">{t('histLoading')}</div>}
       <HistoryTableBody pointLabels={pointLabels} t={t} rows={rows} selectedRegisters={selectedRegisters} status={currentStatus} error={errorText} page={page} total={data?.total ?? 0} pageSize={200} onPageChange={setPage} />
     </>}
-    {exportRequest && <HistoryExportModal request={exportRequest} t={t} contextCurrent={historyExportContextMatches(exportRequest, exportContext)} onClose={() => setExportRequest(null)} onPick={(format, signal) => downloadHistoryExport(format, exportRequest, signal, () => exportContextRef.current)} />}
+    {exportRequest && <HistoryExportModal enableLocalExport request={exportRequest} t={t} contextCurrent={historyExportContextMatches(exportRequest, exportContext)} onClose={() => setExportRequest(null)} onPick={(format, signal) => downloadHistoryExport(format, exportRequest, signal, () => exportContextRef.current)} />}
   </div>
 }
 
-function HistoryTableBody({ pointLabels, t, rows, selectedRegisters, status, error, page, total, pageSize, onPageChange }: { t: T; rows: Array<{ ts: string; values: Record<number, string> }>; selectedRegisters: Register[]; status: 'idle' | 'loading' | 'done' | 'error'; error: string | null; page: number; total: number; pageSize: number; onPageChange: (page: number) => void; pointLabels: Map<number, PointLabelData> }) {
+function HistoryTableBody({ pointLabels, t, rows, selectedRegisters, status, error, page, total, pageSize, onPageChange }: { t: T; rows: Array<{ ts: string; values: Record<number, HistoryCellValue | string> }>; selectedRegisters: Register[]; status: 'idle' | 'loading' | 'done' | 'error'; error: string | null; page: number; total: number; pageSize: number; onPageChange: (page: number) => void; pointLabels: Map<number, PointLabelData> }) {
   const totalPages = Math.max(1, Math.ceil(total / pageSize))
   const currentPage = Math.min(Math.max(0, page), totalPages - 1)
   const pageOutOfRange = page > 0 && page >= totalPages
@@ -1383,7 +1453,7 @@ function HistoryTableBody({ pointLabels, t, rows, selectedRegisters, status, err
             <thead><tr><th>{t('colTime')}</th>{selectedRegisters.map(r => <th key={r.id}><PointLabel label={pointLabels.get(r.id)!} /></th>)}</tr></thead>
             <tbody>
               {shown.map((row, i) => (
-                <tr key={i}><td className="kv" title={row.ts}>{chartCursorLabel(Date.parse(row.ts))}</td>{selectedRegisters.map(r => <td key={r.id} className="value">{row.values[r.id] ?? '—'}</td>)}</tr>
+                <tr key={i}><td className="kv" title={row.ts}>{chartCursorLabel(Date.parse(row.ts))}</td>{selectedRegisters.map(r => { const cell = row.values[r.id]; if (!cell) return <td key={r.id} className="value">—</td>; if (typeof cell === 'string') return <td key={r.id} className="value">{cell}</td>; const missing = cell.verification === 'unknown' || cell.text === '—'; return <td key={r.id} className={'value' + (missing ? ' is-empty-cell' : '')} title={missing ? (t('cancel') === 'Cancel' ? 'No valid reading' : '该时刻无有效读数') : undefined}>{cell.text}</td> })}</tr>
               ))}
             </tbody>
           </table></div>
@@ -1434,7 +1504,7 @@ function tickNum(v: number): string {
 function timeTicks(min: number, max: number, count = 6): number[] {
   if (min === max) return [min]
   const range = max - min
-  const steps = [1000, 2000, 5000, 10000, 15000, 30000, 60000, 120000, 180000, 240000, 300000, 600000, 900000, 1200000, 1800000, 3600000, 7200000, 10800000, 21600000, 43200000, 86400000, 172800000, 604800000]
+  const steps = [10, 20, 50, 100, 200, 500, 1000, 2000, 5000, 10000, 15000, 30000, 60000, 120000, 180000, 240000, 300000, 600000, 900000, 1200000, 1800000, 3600000, 7200000, 10800000, 21600000, 43200000, 86400000, 172800000, 604800000]
   const step = steps.find(s => range / s <= count) ?? 86400000
   const start = Math.ceil(min / step) * step
   const n = Math.floor((max - start) / step) + 1
@@ -1446,6 +1516,7 @@ function tickTime(ts: number, span: number): string {
   const d = new Date(ts)
   const p = (n: number) => String(n).padStart(2, '0')
   if (span >= 86400000) return (d.getMonth() + 1) + '-' + p(d.getDate()) + ' ' + p(d.getHours()) + ':' + p(d.getMinutes())
+  if (span < 10000) return p(d.getHours()) + ':' + p(d.getMinutes()) + ':' + p(d.getSeconds()) + '.' + String(d.getMilliseconds()).padStart(3, '0')
   return p(d.getHours()) + ':' + p(d.getMinutes()) + ':' + p(d.getSeconds())
 }
 
@@ -1453,6 +1524,7 @@ function tickTime(ts: number, span: number): string {
 const LiveCurve = memo(function LiveCurve({ active, t, device, groups, latest, groupErrors, threshold }: {
   active: boolean; t: T; device: Device; groups: DeviceGroup[]; latest: Record<string, LatestValue>; groupErrors: Record<number, string>; threshold: number
 }) {
+  const english = t('cancel') === 'Cancel'
   const [expanded, setExpanded] = useState(false)
   const [valueMode, setValueMode] = useValueMode('ps-live-value-mode-' + device.id)
   useEffect(() => {
@@ -1477,29 +1549,62 @@ const LiveCurve = memo(function LiveCurve({ active, t, device, groups, latest, g
   const [seconds, setSeconds] = useState(60)
   const [frame, setFrame] = useState<{ buffer: CurveBuffer; now: number }>({ buffer: {}, now: Date.now() })
   const [frozen, setFrozen] = useState<typeof frame | null>(null)
+  const [liveView, setLiveView] = useState<TimeRange | null>(null)
+  const [liveYView, setLiveYView] = useState<{ min: number; max: number } | null>(null)
+  const [liveHidden, setLiveHidden] = useState<Set<number>>(() => new Set())
+  const [tool, setTool] = useState<'pan' | 'box'>('pan')
+  const [cursors, setCursors] = useState<{ a: number; b: number; anchorNow: number } | null>(null)
+  const [boxDrag, setBoxDrag] = useState<{ start: number; end: number; fromY: number; toY: number } | null>(null)
+  const [panning, setPanning] = useState(false)
+  const liveClipId = useId()
+  const plotNodeRef = useRef<HTMLDivElement | null>(null)
+  const dragModeRef = useRef<
+    | null
+    | { kind: 'pan'; startX: number; startY: number; initStart: number; initEnd: number; initYMin: number; initYMax: number; yAxisOnly: boolean; moved: boolean }
+    | { kind: 'box'; start: number; end: number; fromY: number; toY: number }
+    | { kind: 'cursor'; which: 'a' | 'b' }
+  >(null)
   const buffer = useRef<CurveBuffer>({})
   const inputs = useRef({ chosen, latest, device, groups, groupErrors, threshold, active, frozen })
   inputs.current = { chosen, latest, device, groups, groupErrors, threshold, active, frozen }
+  // Capture every incoming WebSocket update immediately so fast-polling devices never drop samples between 250ms ticks.
+  useEffect(() => {
+    const input = inputs.current
+    if (!input.chosen.length) return
+    const blocked = new Set(input.groups.filter(g => !input.device.isActive || !g.isActive || input.groupErrors[g.id]).flatMap(g => g.registers.map(r => r.id)))
+    const now = Date.now()
+    buffer.current = sampleCurve(buffer.current, input.chosen, input.latest, input.device.id, now, input.threshold, blocked, { maxPoints: 36000, retentionMs: 3600000 })
+  }, [latest])
   useEffect(() => {
     const timer = setInterval(() => {
       const input = inputs.current
       const blocked = new Set(input.groups.filter(g => !input.device.isActive || !g.isActive || input.groupErrors[g.id]).flatMap(g => g.registers.map(r => r.id)))
       const now = Date.now()
-      buffer.current = sampleCurve(buffer.current, input.chosen, input.latest, input.device.id, now, input.threshold, blocked)
+      buffer.current = sampleCurve(buffer.current, input.chosen, input.latest, input.device.id, now, input.threshold, blocked, { maxPoints: 36000, retentionMs: 3600000 })
       if (input.active && !input.frozen && document.visibilityState !== 'hidden') setFrame({ buffer: buffer.current, now })
     }, 250)
     return () => clearInterval(timer)
   }, [])
+  useEffect(() => { if (!frozen) setLiveView(null) }, [frozen])
   const visible = frozen ?? frame
   const visibleBuffer = Object.fromEntries(chosen.map(r => [r.id, curveTrackFor(visible.buffer, r, device.id)]))
   const displayTracks = Object.fromEntries(chosen.map(r => [r.id, curveDisplayPoints(visibleBuffer[r.id]?.points ?? [])]))
   const timeReordered = chosen.some(r => displayTracks[r.id].reordered)
   const sourceChanged = chosen.some(r => visible.buffer[r.id] && !visibleBuffer[r.id])
-  const endTime = visible.now, startTime = endTime - seconds * 1000
-  const [size, setSize] = useState({ w: 800, h: 360 })
+  let bufferEarliest = visible.now - seconds * 1000
+  for (const r of chosen) {
+    const first = displayTracks[r.id]?.points[0]?.[0]
+    if (first !== undefined && first < bufferEarliest) bufferEarliest = first
+  }
+  const fullBounds: TimeRange = { start: Math.min(bufferEarliest, visible.now - 1000), end: visible.now }
+  const endTime = liveView ? liveView.end : visible.now
+  const startTime = liveView ? liveView.start : endTime - seconds * 1000
+  const span = Math.max(1, endTime - startTime)
+  const [size, setSize] = useState({ w: 800, h: 380 })
   const observer = useRef<ResizeObserver | null>(null)
   const setPlot = useCallback((el: HTMLDivElement | null) => {
     observer.current?.disconnect()
+    plotNodeRef.current = el
     if (!el) return
     const measure = () => { if (el.clientWidth > 0) setSize({ w: el.clientWidth, h: el.clientHeight }) }
     measure(); observer.current = new ResizeObserver(measure); observer.current.observe(el)
@@ -1514,11 +1619,17 @@ const LiveCurve = memo(function LiveCurve({ active, t, device, groups, latest, g
   if (!hasData) { low = 0; high = 1 }
   const pad = low === high ? Math.max(1, Math.abs(low) * .05) : (high - low) * .08
   low -= pad; high += pad
-  const left = 70, top = 16, bottom = 58, right = 16
+  const left = 72, top = 16, bottom = 58, right = 18
   const plotWidth = Math.max(1, size.w - left - right), plotHeight = Math.max(1, size.h - top - bottom)
   const x = (time: number) => left + (time - startTime) / (endTime - startTime) * plotWidth
   const y = (value: number) => top + (high - value) / (high - low) * plotHeight
   const scaleValid = Number.isFinite(low) && Number.isFinite(high) && Number.isFinite(high - low) && high > low
+  const effLow = liveYView ? liveYView.min : low
+  const effHigh = liveYView ? liveYView.max : high
+  const effSpan = Math.max(Number.EPSILON, effHigh - effLow)
+  const yPlot = (value: number) => top + (effHigh - value) / effSpan * plotHeight
+  const yScaleFactor = (high - low) / effSpan
+  const yTranslate = top * (1 - yScaleFactor) + ((effHigh - high) / effSpan) * plotHeight
   const pathFor = (points: Array<[number, number | null]>) => {
     let path = '', previous: number | null = null
     for (const [time, value] of points) {
@@ -1537,42 +1648,284 @@ const LiveCurve = memo(function LiveCurve({ active, t, device, groups, latest, g
     const value = sample && at - sample[0] <= threshold ? curveValue(sample[1], s.r, valueMode) : null
     return { id: s.r.id, label: pointLabels.get(s.r.id)!, color: s.color, value: value === null ? '—' : displayNumber(value, valueMode === 'physical' ? s.r : undefined) + (valueMode === 'physical' && s.r.unit ? ' ' + s.r.unit : ''), time: value !== null && sample ? sample[0] : null, point: sample && value !== null ? [sample[0], value] as [number, number] : null }
   })
+
+  const valueAtTime = (reg: Register, at: number): number | null => {
+    let sample: [number, number | null] | undefined
+    for (const p of displayTracks[reg.id]?.points ?? []) if (p[0] <= at) sample = p
+    return sample && at - sample[0] <= threshold ? curveValue(sample[1], reg, valueMode) : null
+  }
+  const fmtLiveVal = (v: number, reg: Register) => displayNumber(v, valueMode === 'physical' ? reg : undefined) + (valueMode === 'physical' && reg.unit ? ' ' + reg.unit : '')
+
+  // Non-passive wheel zoom for true oscilloscope feel (Wheel = X zoom, Shift+Wheel or over Y-axis = Y zoom).
+  const wheelStateRef = useRef({ startTime, endTime, effLow, effHigh, left, top, plotWidth, plotHeight, fullBounds, frozen, frame, seconds })
+  wheelStateRef.current = { startTime, endTime, effLow, effHigh, left, top, plotWidth, plotHeight, fullBounds, frozen, frame, seconds }
+  useEffect(() => {
+    const el = plotNodeRef.current
+    if (!el) return
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault()
+      const st = wheelStateRef.current
+      const rect = el.getBoundingClientRect()
+      const rx = (e.clientX - rect.left - st.left) / st.plotWidth
+      const ry = (e.clientY - rect.top - st.top) / st.plotHeight
+      if (e.shiftKey || e.clientX - rect.left < st.left) {
+        const nextY = wheelZoomY(st.effLow, st.effHigh, ry, e.deltaY)
+        if (nextY) setLiveYView(nextY)
+        return
+      }
+      if (!st.frozen) {
+        const factor = Math.exp(Math.max(-600, Math.min(600, e.deltaY)) * 0.0016)
+        const nextSec = Math.max(2, Math.min(3600, Math.round(st.seconds * factor * 10) / 10))
+        setSeconds(nextSec)
+        return
+      }
+      const next = wheelZoomRange(st.startTime, st.endTime, rx, e.deltaY, st.fullBounds, 100)
+      setLiveView(next)
+      setHover(null)
+    }
+    el.addEventListener('wheel', onWheel, { passive: false })
+    return () => el.removeEventListener('wheel', onWheel)
+  }, [scaleValid])
+
   const clear = () => {
     buffer.current = Object.fromEntries(Object.entries(buffer.current).map(([id, track]) => [id, { ...track, points: [] }]))
-    setFrame({ buffer: buffer.current, now: Date.now() }); setFrozen(null); setHover(null)
+    setFrame({ buffer: buffer.current, now: Date.now() }); setFrozen(null); setLiveView(null); setLiveYView(null); setCursors(null); setHover(null)
   }
+  const cursorShift = cursors && !frozen ? visible.now - cursors.anchorNow : 0
+  const activeCursors = cursors ? { a: Math.round(cursors.a + cursorShift), b: Math.round(cursors.b + cursorShift) } : null
+  const toggleCursors = () => {
+    setCursors(prev => prev ? null : { a: Math.round(startTime + span * 0.3), b: Math.round(startTime + span * 0.7), anchorNow: visible.now })
+  }
+  const resetScope = () => {
+    setFrozen(null); setLiveView(null); setLiveYView(null); setHover(null)
+  }
+
+  const pointerToTime = (clientX: number, rect: DOMRect) => startTime + Math.max(0, Math.min(1, (clientX - rect.left - left) / plotWidth)) * span
+  const pointerToVal = (clientY: number, rect: DOMRect) => effHigh - Math.max(0, Math.min(1, (clientY - rect.top - top) / plotHeight)) * effSpan
+
+  const cursorRows = activeCursors ? series.filter(s => !liveHidden.has(s.r.id)).map(s => {
+    const va = valueAtTime(s.r, activeCursors.a)
+    const vb = valueAtTime(s.r, activeCursors.b)
+    const diff = va !== null && vb !== null ? vb - va : null
+    return {
+      id: s.r.id,
+      color: s.color,
+      label: pointLabels.get(s.r.id)!,
+      valA: va === null ? '—' : fmtLiveVal(va, s.r),
+      valB: vb === null ? '—' : fmtLiveVal(vb, s.r),
+      delta: diff === null ? '—' : (diff > 0 ? '+' : '') + fmtLiveVal(diff, s.r),
+    }
+  }) : []
+
+  const channelItems = series.map((s, idx) => ({
+    id: s.r.id,
+    color: s.color,
+    label: pointLabels.get(s.r.id)!,
+    hidden: liveHidden.has(s.r.id),
+    stats: channelStats(s.points),
+    lastText: liveReadings[idx]?.value ?? '—',
+    formatVal: (v: number) => fmtLiveVal(v, s.r),
+  }))
+
   return <div className={"live-curve-view" + (expanded ? " expanded" : "")}>
-    <div className="toolbar">
-      <button className="btn" aria-pressed={expanded} onClick={() => setExpanded(!expanded)}>{expanded ? '退出铺满' : '铺满窗口'}</button>
+    <div className="scope-toolbar">
+      <button type="button" className={'btn btn-sm scope-run-btn ' + (frozen ? 'is-hold' : 'is-running')} onClick={() => { setFrozen(frozen ? null : frame); setHover(null) }}>
+        <span className="scope-run-dot" aria-hidden="true" />
+        {t(frozen ? 'resumeCurve' : 'freezeCurve')}
+      </button>
+      <div className="scope-divider" />
+      <div className="seg seg-small">
+        <button type="button" className={tool === 'pan' ? 'selected' : ''} onClick={() => setTool('pan')} title={english ? 'Drag to pan timeline (Shift+drag for box zoom)' : '左键拖动波形平移（按住 Shift 框选放大）'}>{english ? 'Pan' : '✋ 拖动'}</button>
+        <button type="button" className={tool === 'box' ? 'selected' : ''} onClick={() => setTool('box')} title={english ? 'Drag box to zoom region' : '左键拉框放大局部'}>{english ? 'Box' : '⬚ 框选'}</button>
+      </div>
+      <div className="scope-timebase-pills" aria-label={t('liveWindow')}>
+        {[10, 30, 60, 300, 900, 3600].map(n => (
+          <button key={n} type="button" className={'btn btn-sm' + (!liveView && Math.round(seconds) === n ? ' selected' : '')} onClick={() => { setSeconds(n); setLiveView(null); setHover(null) }}>
+            {n < 60 ? `${n}s` : n < 3600 ? `${n / 60}m` : '1h'}
+          </button>
+        ))}
+      </div>
+      <div className="scope-divider" />
+      <button type="button" className={'btn btn-sm' + (cursors ? ' is-active' : '')} onClick={toggleCursors}>{english ? 'A/B Cursors' : 'A/B 游标'}</button>
+      <button type="button" className={'btn btn-sm' + (liveYView ? ' is-active' : '')} disabled={!liveYView} onClick={() => setLiveYView(null)}>{english ? 'Y Auto' : 'Y 自动'}</button>
+      <button type="button" className="btn btn-sm" disabled={!frozen && !liveView && !liveYView} onClick={resetScope}>{t('curveReset')}</button>
+      <div style={{ flex: 1 }} />
       <ValueModeControl t={t} value={valueMode} onChange={mode => { setValueMode(mode); setHover(null) }} />
-      <RegisterSelectButton t={t} groups={numericGroups} deviceSlaveId={device.mode === 'slave' ? device.slaveId : undefined} selected={selected} max={8} onApply={ids => { setSelection(ids); setFrozen(null); setHover(null) }} />
-      <label className="live-window-label">{t('liveWindow')}<select className="hist-input" value={seconds} onChange={e => { setSeconds(Number(e.target.value)); setHover(null) }}>{[30, 60, 300, 600].map(n => <option key={n} value={n}>{n < 60 ? `${n} s` : `${n / 60} min`}</option>)}</select></label>
-      <button className="btn" onClick={() => { setFrozen(frozen ? null : frame); setHover(null) }}>{t(frozen ? 'resumeCurve' : 'freezeCurve')}</button>
-      <button className="btn" onClick={clear}>{t('clearCurve')}</button>
-      <span className={'status-badge' + (!frozen ? ' on' : '')}>{t(frozen ? 'curvePaused' : 'curveTracking')}</span>
+      <RegisterSelectButton t={t} groups={numericGroups} deviceSlaveId={device.mode === 'slave' ? device.slaveId : undefined} selected={selected} max={8} onApply={ids => { setSelection(ids); setFrozen(null); setLiveView(null); setHover(null) }} />
+      <button type="button" className="btn btn-sm btn-ghost" onClick={clear}>{t('clearCurve')}</button>
+      <button type="button" className="btn btn-sm btn-ghost" aria-pressed={expanded} onClick={() => setExpanded(!expanded)}>{expanded ? '退出铺满' : '铺满'}</button>
     </div>
-    <p className="chart-hint">{t('liveCurveHint')}</p>
+    <p className="sr-only">{t('liveCurveHint')}</p>
     {sourceChanged && <p className="chart-hint" role="status">{t('curveSourceChanged')}</p>}
     {timeReordered && <p className="chart-hint" role="status">{t('curveTimeReordered')}</p>}
     <div className="chart-wrap">
-      <ChartReadout t={t} time={cursorTime} rows={liveReadings} />
-      <div className="live-curve-plot" ref={setPlot}>
+      <ChartReadout t={t} time={cursorTime} rows={liveReadings.filter(r => !liveHidden.has(r.id))} />
+      <div
+        className={'live-curve-plot scope-plot-shell mode-' + tool + (panning ? ' is-panning' : '')}
+        ref={setPlot}
+        tabIndex={0}
+        onKeyDown={e => {
+          if (e.key === ' ') { e.preventDefault(); setFrozen(frozen ? null : frame); setHover(null) }
+          else if (e.key === 'a' || e.key === 'A') { setLiveYView(null) }
+          else if (e.key === 'r' || e.key === 'R') { resetScope() }
+          else if (e.key === 'c' || e.key === 'C') { toggleCursors() }
+          else if (e.key === '+' || e.key === '=') {
+            if (frozen) setLiveView(wheelZoomRange(startTime, endTime, 0.5, -260, fullBounds, 100))
+            else setSeconds(s => Math.max(2, Math.round(s * 0.6)))
+          } else if (e.key === '-') {
+            if (frozen) setLiveView(wheelZoomRange(startTime, endTime, 0.5, 260, fullBounds, 100))
+            else setSeconds(s => Math.min(3600, Math.round(s * 1.5)))
+          }
+        }}
+      >
+        <div className="scope-hud-badges">
+          <span className="scope-hud-pill">X: {formatDivTime(span, 10)}</span>
+          {liveYView && <span className="scope-hud-pill">Y: {tickNum(effSpan / 5)}/div</span>}
+          {frozen && <span className="scope-hud-pill is-hold">HOLD</span>}
+        </div>
         {scaleValid ? <svg width="100%" height="100%" role="img" aria-label={t('liveCurve')}
-          style={{ touchAction: 'pan-y' }}
-          onPointerDown={e => { if (e.pointerType !== 'mouse') e.currentTarget.setPointerCapture(e.pointerId); const rect = e.currentTarget.getBoundingClientRect(); setHover(startTime + Math.max(0, Math.min(1, (e.clientX - rect.left - left) / plotWidth)) * (endTime - startTime)) }}
-          onPointerMove={e => { const rect = e.currentTarget.getBoundingClientRect(); setHover(startTime + Math.max(0, Math.min(1, (e.clientX - rect.left - left) / plotWidth)) * (endTime - startTime)) }}>
-          {yTicks(low, high, 5).map(v => <g key={v}><line x1={left} x2={size.w - right} y1={y(v)} y2={y(v)} stroke="var(--border-1)" /><text x={left - 9} y={y(v) + 4} textAnchor="end" fill="var(--text-3)" fontSize={11}>{tickNum(v)}</text></g>)}
-          {timeTicks(startTime, endTime, Math.max(2, Math.floor(plotWidth / 110))).map(time => <text key={time} x={x(time)} y={size.h - bottom + 20} textAnchor="middle" fill="var(--text-3)" fontSize={11}>{tickTime(time, endTime - startTime)}</text>)}
-          {series.map(s => <g key={s.r.id}><path data-live-series={s.r.id} d={pathFor(s.points)} fill="none" stroke={s.color} strokeWidth={1.8} strokeLinejoin="round" /><path data-live-markers={s.r.id} d={markerPathFor(s.points)} fill={s.color} /></g>)}
-          {cursorTime !== null && cursorTime >= startTime && cursorTime <= endTime && <>
-            <line x1={x(cursorTime)} x2={x(cursorTime)} y1={top} y2={size.h - bottom} stroke="var(--text-3)" strokeDasharray="4 4" />
-            {liveReadings.filter(r => r.point && r.point[0] >= startTime && r.point[0] <= endTime).map(r => <circle key={r.id} cx={x(r.point![0])} cy={y(r.point![1])} r={3.5} fill={r.color} stroke="var(--surface)" strokeWidth={1.5} />)}
-            <ChartCursorTime time={cursorTime} x={x(cursorTime)} width={size.w} y={size.h - 24} />
-          </>}
+          style={{ touchAction: 'none' }}
+          onPointerDown={e => {
+            if (e.button !== 0) return
+            const rect = e.currentTarget.getBoundingClientRect()
+            const localX = e.clientX - rect.left
+            const time = pointerToTime(e.clientX, rect)
+            if (e.pointerType === 'touch') { e.currentTarget.setPointerCapture(e.pointerId); setHover(time); return }
+            if (activeCursors) {
+              if (Math.abs(localX - x(activeCursors.a)) <= 10) { dragModeRef.current = { kind: 'cursor', which: 'a' }; e.currentTarget.setPointerCapture(e.pointerId); return }
+              if (Math.abs(localX - x(activeCursors.b)) <= 10) { dragModeRef.current = { kind: 'cursor', which: 'b' }; e.currentTarget.setPointerCapture(e.pointerId); return }
+            }
+            if (tool === 'box' || e.shiftKey) {
+              const val = pointerToVal(e.clientY, rect)
+              const box = { kind: 'box' as const, start: time, end: time, fromY: val, toY: val }
+              dragModeRef.current = box
+              setBoxDrag({ start: time, end: time, fromY: val, toY: val })
+              setHover(null)
+              e.currentTarget.setPointerCapture(e.pointerId)
+              return
+            }
+            dragModeRef.current = { kind: 'pan', startX: e.clientX, startY: e.clientY, initStart: startTime, initEnd: endTime, initYMin: effLow, initYMax: effHigh, yAxisOnly: localX < left, moved: false }
+            setPanning(true)
+            e.currentTarget.setPointerCapture(e.pointerId)
+          }}
+          onPointerMove={e => {
+            const rect = e.currentTarget.getBoundingClientRect()
+            const drag = dragModeRef.current
+            if (!drag) { setHover(pointerToTime(e.clientX, rect)); return }
+            if (drag.kind === 'cursor') {
+              const tVal = Math.round(pointerToTime(e.clientX, rect))
+              setCursors(prev => {
+                if (!prev) return null
+                const shift = !frozen ? visible.now - prev.anchorNow : 0
+                const base = { a: Math.round(prev.a + shift), b: Math.round(prev.b + shift), anchorNow: visible.now }
+                return { ...base, [drag.which]: tVal }
+              })
+              return
+            }
+            if (drag.kind === 'box') {
+              drag.end = pointerToTime(e.clientX, rect)
+              drag.toY = pointerToVal(e.clientY, rect)
+              setBoxDrag({ start: drag.start, end: drag.end, fromY: drag.fromY, toY: drag.toY })
+              return
+            }
+            const dx = e.clientX - drag.startX
+            const dy = e.clientY - drag.startY
+            if (Math.abs(dx) > 3 || Math.abs(dy) > 3) drag.moved = true
+            if (!drag.moved) return
+            if (drag.yAxisOnly) {
+              const nextY = panYRange(drag.initYMin, drag.initYMax, dy / plotHeight)
+              if (nextY) setLiveYView(nextY)
+              return
+            }
+            if (!frozen) setFrozen(frame)
+            setLiveView(panTimeRange(drag.initStart, drag.initEnd, dx / plotWidth, fullBounds))
+            if (liveYView) {
+              const nextY = panYRange(drag.initYMin, drag.initYMax, dy / plotHeight)
+              if (nextY) setLiveYView(nextY)
+            }
+            setHover(null)
+          }}
+          onPointerUp={e => {
+            const drag = dragModeRef.current
+            dragModeRef.current = null
+            setPanning(false)
+            setBoxDrag(null)
+            if (e.currentTarget.hasPointerCapture(e.pointerId)) e.currentTarget.releasePointerCapture(e.pointerId)
+            if (!drag) return
+            const rect = e.currentTarget.getBoundingClientRect()
+            if (drag.kind === 'box') {
+              const endT = pointerToTime(e.clientX, rect), endY = pointerToVal(e.clientY, rect)
+              const zoomX = Math.abs(endT - drag.start) / span * plotWidth > 8
+              const zoomY = Math.abs(endY - drag.fromY) / effSpan * plotHeight > 8
+              if (zoomX) {
+                if (!frozen) setFrozen(frame)
+                const minT = Math.min(drag.start, endT), maxT = Math.max(drag.start, endT)
+                setLiveView({ start: Math.round(minT), end: Math.max(Math.round(minT) + 100, Math.round(maxT)) })
+              }
+              if (zoomY) setLiveYView({ min: Math.min(drag.fromY, endY), max: Math.max(drag.fromY, endY) })
+              if (!zoomX && !zoomY) setHover(pointerToTime(e.clientX, rect))
+            } else if (drag.kind === 'pan' && !drag.moved) {
+              setHover(pointerToTime(e.clientX, rect))
+            }
+          }}
+          onPointerCancel={() => { dragModeRef.current = null; setPanning(false); setBoxDrag(null) }}
+          onLostPointerCapture={() => { dragModeRef.current = null; setPanning(false); setBoxDrag(null) }}
+          onPointerLeave={() => { if (!dragModeRef.current) setHover(null) }}
+          onDoubleClick={resetScope}>
+          <defs><clipPath id={liveClipId}><rect x={left} y={top} width={plotWidth} height={plotHeight} /></clipPath></defs>
+          {liveHidden.size > 0 && <style>{[...liveHidden].map(id => `[data-live-series="${id}"],[data-live-markers="${id}"]{display:none}`).join('')}</style>}
+          {yTicks(effLow, effHigh, 5).map(v => <g key={v}><line x1={left} x2={size.w - right} y1={yPlot(v)} y2={yPlot(v)} stroke="var(--border-1)" strokeDasharray="2 3" /><text x={left - 9} y={yPlot(v) + 4} textAnchor="end" fill="var(--text-3)" fontSize={11}>{tickNum(v)}</text></g>)}
+          {timeTicks(startTime, endTime, Math.max(2, Math.floor(plotWidth / 110))).map(time => <g key={time}><line x1={x(time)} x2={x(time)} y1={top} y2={size.h - bottom} stroke="var(--border-1)" strokeDasharray="2 4" opacity={0.55} /><text x={x(time)} y={size.h - bottom + 20} textAnchor="middle" fill="var(--text-3)" fontSize={11}>{tickTime(time, endTime - startTime)}</text></g>)}
+          <g clipPath={`url(#${liveClipId})`}>
+            <g transform={liveYView ? `translate(0, ${yTranslate}) scale(1, ${yScaleFactor})` : undefined}>
+              {series.map(s => <g key={s.r.id}><path data-live-series={s.r.id} d={pathFor(s.points)} fill="none" stroke={s.color} strokeWidth={1.8} strokeLinejoin="round" vectorEffect="non-scaling-stroke" /><path data-live-markers={s.r.id} d={markerPathFor(s.points)} fill={s.color} /></g>)}
+            </g>
+            {activeCursors && ([['a', 'A', '#22d3ee', activeCursors.a], ['b', 'B', '#a78bfa', activeCursors.b]] as const).map(([key, label, color, cTime]) => (
+              cTime >= startTime && cTime <= endTime && (
+                <g key={key} className="scope-cursor-handle">
+                  <line x1={x(cTime)} x2={x(cTime)} y1={top} y2={size.h - bottom} stroke="transparent" strokeWidth={14} />
+                  <line x1={x(cTime)} x2={x(cTime)} y1={top} y2={size.h - bottom} stroke={color} strokeWidth={1.5} strokeDasharray="5 3" />
+                  <rect x={x(cTime) - 9} y={top + 2} width={18} height={16} rx={4} fill={color} />
+                  <text x={x(cTime)} y={top + 13} textAnchor="middle" fill="#0b1120" fontSize={10.5} fontWeight={700}>{label}</text>
+                </g>
+              )
+            ))}
+            {cursorTime !== null && !boxDrag && cursorTime >= startTime && cursorTime <= endTime && <>
+              <line x1={x(cursorTime)} x2={x(cursorTime)} y1={top} y2={size.h - bottom} stroke="var(--text-3)" strokeDasharray="4 4" />
+              {liveReadings.filter(r => !liveHidden.has(r.id) && r.point && r.point[0] >= startTime && r.point[0] <= endTime).map(r => <circle key={r.id} cx={x(r.point![0])} cy={yPlot(r.point![1])} r={3.5} fill={r.color} stroke="var(--surface)" strokeWidth={1.5} />)}
+            </>}
+            {boxDrag && <rect className="zoom-box" x={Math.abs(x(boxDrag.end) - x(boxDrag.start)) > 8 ? x(Math.min(boxDrag.start, boxDrag.end)) : left} y={Math.abs(yPlot(boxDrag.toY) - yPlot(boxDrag.fromY)) > 8 ? yPlot(Math.max(boxDrag.fromY, boxDrag.toY)) : top} width={Math.abs(x(boxDrag.end) - x(boxDrag.start)) > 8 ? Math.abs(x(boxDrag.end) - x(boxDrag.start)) : plotWidth} height={Math.abs(yPlot(boxDrag.toY) - yPlot(boxDrag.fromY)) > 8 ? Math.abs(yPlot(boxDrag.toY) - yPlot(boxDrag.fromY)) : plotHeight} />}
+          </g>
+          {cursorTime !== null && !boxDrag && cursorTime >= startTime && cursorTime <= endTime && <ChartCursorTime time={cursorTime} x={x(cursorTime)} width={size.w} y={size.h - 24} />}
         </svg> : <div className="hist-empty warn" role="status">{t('curveScaleUnavailable')}</div>}
         {scaleValid && (!hasData || chosen.length === 0) && <div className="live-curve-empty">{t(candidates.length === 0 ? 'curveNoNumeric' : chosen.length === 0 ? 'histNoRegs' : 'curveWaiting')}</div>}
       </div>
-
+      <ScopeMinimap
+        bounds={fullBounds}
+        view={{ start: startTime, end: endTime }}
+        formatLabel={ts => tickTime(ts, fullBounds.end - fullBounds.start)}
+        english={english}
+        onChange={next => { if (!frozen) setFrozen(frame); setLiveView(next); setHover(null) }}
+      />
+      {activeCursors && (
+        <ScopeCursorStrip
+          timeA={activeCursors.a}
+          timeB={activeCursors.b}
+          rows={cursorRows}
+          formatTime={ts => chartCursorLabel(ts, true)}
+          onClear={() => setCursors(null)}
+          english={english}
+        />
+      )}
+      <ScopeChannelStrip
+        channels={channelItems}
+        english={english}
+        onToggle={id => setLiveHidden(prev => { const next = new Set(prev); if (next.has(id)) next.delete(id); else next.add(id); return next })}
+      />
+      <div className="scope-gesture-hint">
+        <span>{english ? 'Wheel: zoom X · Shift+Wheel / Y-axis: zoom Y · Drag: pan · Shift+Drag: box zoom · Double-click: Auto · Space: Run/Hold' : '滚轮缩放时间 · Shift+滚轮或左侧刻度区缩放Y轴 · 左键拖动平移 · Shift+拖动框选 · 双击自适应 · 空格暂停/继续'}</span>
+        <span>{english ? 'Buffer up to 1h / 36k pts' : '本地全精度缓存：最长 1 小时 / 36,000 点'}</span>
+      </div>
     </div>
     <p className="chart-hint live-curve-footnote">{t(valueMode === 'physical' ? 'livePhysicalHint' : 'liveRawHint')}{mixedUnits && ' ' + t('mixedUnitsHint')}</p>
   </div>
@@ -1596,26 +1949,38 @@ function ChartCursorTime({ time, x, width, y }: { time: number; x: number; width
 function ChartReadout({ t, time, rows }: { t: T; time: number | null; rows: { id: number; label: PointLabelData; color: string; value: string; time: number | null }[] }) {
   return <div className="chart-readout" role="group" aria-label={t('histNearest')}>
     <div className="chart-readout-heading"><span>{time === null ? t('lastSample') : t('curveTime')}</span>{time !== null && <time>{chartCursorLabel(time)}</time>}</div>
-    <div className="chart-readout-items">{rows.map(row => <div className="chart-readout-item" key={row.id}>
-      <i style={{ background: row.color }} /><span className="chart-readout-name"><PointLabel label={row.label} /></span><strong title={row.value}>{row.value}</strong>
-      <time>{row.time === null ? t('histEmpty') : formatLocalTs(new Date(row.time).toISOString())}</time>
-    </div>)}</div>
+    <div className="chart-readout-items">{rows.map(row => {
+      const cleanValue = row.value.replace(/\s*\[[^\]]+\]\s*$/, '')
+      return <div className="chart-readout-item" key={row.id}>
+        <i style={{ background: row.color }} /><span className="chart-readout-name"><PointLabel label={row.label} /></span><strong title={cleanValue}>{cleanValue}</strong>
+        <time>{row.time === null ? '—' : formatLocalTs(new Date(row.time).toISOString())}</time>
+      </div>
+    })}</div>
   </div>
 }
 
-function ChartBody({ queryContextKey, pointLabels, valueMode, t, registers, selected, pts, sourceSeries, status, error, range, onViewportChange }: {
+function ChartBody({ queryContextKey, pointLabels, valueMode, t, registers, selected, pts, sourceSeries, refining = false, status, error, range, onViewportChange }: {
   valueMode: ValueMode; t: T; registers: Register[]; selected: Set<number>; pts: HistoryPoint[]; status: 'idle' | 'loading' | 'done' | 'error'; error: string | null
-  pointLabels: Map<number, PointLabelData>; sourceSeries?: HistorySeries[]; range: { start: number; end: number }; onViewportChange: (view: { start: number; end: number } | null) => void
+  pointLabels: Map<number, PointLabelData>; sourceSeries?: HistorySeries[]; refining?: boolean; range: { start: number; end: number }; onViewportChange: (view: { start: number; end: number } | null) => void
   queryContextKey: string
 }) {
+  const english = t('cancel') === 'Cancel'
   const [view, setView] = useState<{ start: number; end: number } | null>(null)
   const [yView, setYView] = useState<{ min: number; max: number } | null>(null)
   const [hidden, setHidden] = useState<Set<number>>(new Set())
   const [relative, setRelative] = useState(false)
+  const [tool, setTool] = useState<'pan' | 'box'>('pan')
+  const [panning, setPanning] = useState(false)
   const [hover, setHover] = useState<number | null>(null)
   const [drag, setDrag] = useState<{ start: number; end: number; fromY: number; toY: number } | null>(null)
   const dragRef = useRef<typeof drag>(null)
-  const [size, setSize] = useState({ w: 800, h: 380 })
+  const panRef = useRef<
+    | null
+    | { kind: 'pan'; startX: number; startY: number; initStart: number; initEnd: number; initYMin: number; initYMax: number; yAxisOnly: boolean; moved: boolean }
+    | { kind: 'cursor'; slot: 'a' | 'b' }
+  >(null)
+  const plotNodeRef = useRef<HTMLDivElement | null>(null)
+  const [size, setSize] = useState({ w: 800, h: 400 })
   const observer = useRef<ResizeObserver | null>(null)
   const clipId = useId()
   const series = useMemo(() => (sourceSeries ?? decodeHistorySeries(registers, pts, selected)).filter(s => selected.has(s.id)).map(s => { const r = registers.find(r => r.id === s.id)!; return { ...s, samples: s.samples.map(([time, value]): [number, number | null] => [time, curveValue(value, r, valueMode)]) } }), [registers, pts, sourceSeries, selected, valueMode])
@@ -1626,10 +1991,11 @@ function ChartBody({ queryContextKey, pointLabels, valueMode, t, registers, sele
   useEffect(() => { setComparison(previous => updateHistoryComparison(previous, { type: 'context', context: comparisonContext })) }, [comparisonContext])
   const mixedUnits = valueMode === 'physical' && new Set(registers.filter(r => selected.has(r.id)).map(r => r.unit?.trim() || '')).size > 1
   const reading = (value: number, reg?: Register) => displayNumber(value, valueMode === 'physical' ? reg : undefined) + (valueMode === 'physical' && reg?.unit ? ' ' + reg.unit : '')
-  useEffect(() => { setYView(null); setHover(null); setDrag(null); dragRef.current = null }, [valueMode, queryContextKey])
-  useEffect(() => { setView(null); setYView(null); setHover(null); setDrag(null); dragRef.current = null }, [range.start, range.end])
+  useEffect(() => { setYView(null); setHover(null); setDrag(null); dragRef.current = null; panRef.current = null }, [valueMode, queryContextKey])
+  useEffect(() => { setView(null); setYView(null); setHover(null); setDrag(null); dragRef.current = null; panRef.current = null }, [range.start, range.end])
   const setPlot = useCallback((el: HTMLDivElement | null) => {
     observer.current?.disconnect()
+    plotNodeRef.current = el
     if (!el) return
     const measure = () => { if (el.clientWidth) setSize({ w: el.clientWidth, h: el.clientHeight }) }
     measure(); observer.current = new ResizeObserver(measure); observer.current.observe(el)
@@ -1671,12 +2037,65 @@ function ChartBody({ queryContextKey, pointLabels, valueMode, t, registers, sele
     return path
   }
   const markerPathFor = (s: typeof visibleSeries[number]) => isolatedHistoryPoints(s.samples, s.gapMs, s.segments).map(([time, value]) => `M${(x(time) - 3).toFixed(2)},${y(displayValue(value, s)).toFixed(2)}a3,3 0 1,0 6,0a3,3 0 1,0 -6,0Z`).join(' ')
-  const focusRange = (center: number, width: number) => {
-    const clampedWidth = Math.min(range.end - range.start, Math.max(1000, width))
-    const left = Math.max(range.start, Math.min(range.end - clampedWidth, center - clampedWidth / 2))
-    const next = historyQueryRange({ start: left, end: left + clampedWidth })
+  const applyViewport = (nextRaw: TimeRange) => {
+    if (nextRaw.end - nextRaw.start >= range.end - range.start - 1) {
+      setView(null); onViewportChange(null); setHover(null)
+      return
+    }
+    const next = historyQueryRange(nextRaw)
     setView(next); onViewportChange(next); setHover(null)
   }
+  const focusRange = (center: number, width: number) => {
+    const clampedWidth = Math.min(range.end - range.start, Math.max(50, width))
+    const left = Math.max(range.start, Math.min(range.end - clampedWidth, center - clampedWidth / 2))
+    applyViewport({ start: left, end: left + clampedWidth })
+  }
+  const captureSlotAt = (slot: 'a' | 'b', atTime: number) => {
+    const active = visibleSeries.filter(s => !hidden.has(s.id))
+    if (!active.length) return
+    setComparison(previous => updateHistoryComparison(previous, { type: 'capture', context: comparisonContext, slot, anchor: captureHistoryAnchor(atTime, active) }))
+  }
+  const toggleAbCursors = () => {
+    if (activeComparison.a || activeComparison.b) {
+      setComparison(previous => updateHistoryComparison(previous, { type: 'clear', context: comparisonContext }))
+      setComparisonOpen(false)
+      return
+    }
+    const active = visibleSeries.filter(s => !hidden.has(s.id))
+    if (!active.length) return
+    const aTime = Math.round(start + span * 0.3)
+    const bTime = Math.round(start + span * 0.7)
+    setComparison(previous => {
+      const withA = updateHistoryComparison(previous, { type: 'capture', context: comparisonContext, slot: 'a', anchor: captureHistoryAnchor(aTime, active) })
+      return updateHistoryComparison(withA, { type: 'capture', context: comparisonContext, slot: 'b', anchor: captureHistoryAnchor(bTime, active) })
+    })
+    setComparisonOpen(true)
+  }
+
+  // Non-passive wheel listener for smooth oscilloscope X/Y zoom without scrolling the page.
+  const wheelStateRef = useRef({ start, end, yMin, yMax, L, T, pw, ph, range })
+  wheelStateRef.current = { start, end, yMin, yMax, L, T, pw, ph, range }
+  useEffect(() => {
+    const el = plotNodeRef.current
+    if (!el) return
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault()
+      const st = wheelStateRef.current
+      const rect = el.getBoundingClientRect()
+      const rx = (e.clientX - rect.left - st.L) / st.pw
+      const ry = (e.clientY - rect.top - st.T) / st.ph
+      if (e.shiftKey || e.clientX - rect.left < st.L) {
+        const nextY = wheelZoomY(st.yMin, st.yMax, ry, e.deltaY)
+        if (nextY) setYView(nextY)
+        return
+      }
+      const next = wheelZoomRange(st.start, st.end, rx, e.deltaY, st.range, 50)
+      applyViewport(next)
+    }
+    el.addEventListener('wheel', onWheel, { passive: false })
+    return () => el.removeEventListener('wheel', onWheel)
+  }, [scaleValid, status, range.start, range.end])
+
   const pointerTime = (e: React.PointerEvent<SVGSVGElement>) => {
     const rect = e.currentTarget.getBoundingClientRect()
     return start + Math.max(0, Math.min(1, (e.clientX - rect.left - L) / pw)) * span
@@ -1699,33 +2118,97 @@ function ChartBody({ queryContextKey, pointLabels, valueMode, t, registers, sele
   if (!hasSamples && !view && !activeComparison.a && !activeComparison.b) return <div className="hist-empty">{t('histEmpty')}</div>
   if (!series.length && hasSamples) return <div className="hist-empty">{t('histNoNumeric')}</div>
   return <div className="chart-wrap history-chart">
-    <div className="toolbar history-chart-tools">
-      <button className="btn" onClick={() => focusRange((start + end) / 2, span / 2)} disabled={span <= 1000}>{t('histZoomIn')}</button>
-      <button className="btn" onClick={() => focusRange((start + end) / 2, span * 2)} disabled={!view}>{t('histZoomOut')}</button>
-      <button className="btn" aria-label={t('histMoveEarlier')} onClick={() => focusRange((start + end) / 2 - span / 2, span)} disabled={!view || start <= range.start}>←</button>
-      <button className="btn" aria-label={t('histMoveLater')} onClick={() => focusRange((start + end) / 2 + span / 2, span)} disabled={!view || end >= range.end}>→</button>
-      <button className="btn" onClick={() => adjustY(.5)}>Y 轴放大</button>
-      <button className="btn" onClick={() => adjustY(2)}>Y 轴缩小</button>
-      <button className="btn" aria-label="向上移动数值范围" onClick={() => adjustY(1, .5)}>↑</button>
-      <button className="btn" aria-label="向下移动数值范围" onClick={() => adjustY(1, -.5)}>↓</button>
-      <button className="btn" onClick={() => { setYView(null); setHover(null) }} disabled={!yView}>Y 轴自适应</button>
-      <button className="btn" onClick={() => { setView(null); onViewportChange(null); setYView(null); setHover(null) }} disabled={!view && !yView}>{t('curveReset')}</button>
+    <div className="scope-toolbar">
+      <div className="seg seg-small">
+        <button type="button" className={tool === 'pan' ? 'selected' : ''} onClick={() => setTool('pan')} title={english ? 'Drag to pan (Shift+drag for box zoom)' : '左键拖动平移（按住 Shift 框选放大）'}>{english ? 'Pan' : '✋ 拖动'}</button>
+        <button type="button" className={tool === 'box' ? 'selected' : ''} onClick={() => setTool('box')} title={english ? 'Drag box to zoom' : '左键拉框放大'}>{english ? 'Box' : '⬚ 框选'}</button>
+      </div>
+      <div className="scope-divider" />
+      <button type="button" className="btn btn-sm" onClick={() => focusRange((start + end) / 2, span / 2)} disabled={span <= 50}>{t('histZoomIn')}</button>
+      <button type="button" className="btn btn-sm" onClick={() => focusRange((start + end) / 2, span * 2)} disabled={!view}>{t('histZoomOut')}</button>
+      <button type="button" className="btn btn-sm" aria-label={t('histMoveEarlier')} onClick={() => focusRange((start + end) / 2 - span / 2, span)} disabled={!view || start <= range.start}>←</button>
+      <button type="button" className="btn btn-sm" aria-label={t('histMoveLater')} onClick={() => focusRange((start + end) / 2 + span / 2, span)} disabled={!view || end >= range.end}>→</button>
+      <div className="scope-divider" />
+      <button type="button" className={'btn btn-sm' + (activeComparison.a || activeComparison.b ? ' is-active' : '')} onClick={toggleAbCursors}>{english ? 'A/B Cursors' : 'A/B 游标'}</button>
+      <button type="button" className={'btn btn-sm' + (yView ? ' is-active' : '')} onClick={() => { setYView(null); setHover(null) }} disabled={!yView}>{english ? 'Y Auto' : 'Y 自动'}</button>
+      <button type="button" className="btn btn-sm" onClick={() => { setView(null); onViewportChange(null); setYView(null); setHover(null) }} disabled={!view && !yView}>{t('curveReset')}</button>
+      <div style={{ flex: 1 }} />
       <label className="issues-filter"><input type="checkbox" checked={relative} onChange={e => { setRelative(e.target.checked); setYView(null) }} />{t('histRelative')}</label>
     </div>
-    <p className="chart-hint">悬停查看读数 · 横向拖动放大时间，纵向拖动放大 Y 轴，斜向框选同时放大两轴 · 双击恢复全范围</p>
     <div className="history-chart-range">{formatLocalTs(new Date(start).toISOString())} — {formatLocalTs(new Date(end).toISOString())}</div>
     <ChartReadout t={t} time={hover} rows={readoutRows} />
     <HistoryComparison open={comparisonOpen} onOpenChange={setComparisonOpen} state={activeComparison} canCapture={hover !== null && visibleSeries.some(s => !hidden.has(s.id))} t={t} pointLabels={pointLabels} formatTime={chartCursorLabel}
       formatValue={(id, value) => reading(value, registers.find(r => r.id === id))}
-      onCapture={slot => { if (hover !== null) setComparison(previous => updateHistoryComparison(previous, { type: 'capture', context: comparisonContext, slot, anchor: captureHistoryAnchor(hover, visibleSeries.filter(s => !hidden.has(s.id))) })) }}
+      onCapture={slot => { if (hover !== null) captureSlotAt(slot, hover) }}
       onClear={() => setComparison(previous => updateHistoryComparison(previous, { type: 'clear', context: comparisonContext }))} />
-    <div className="history-chart-plot" ref={setPlot}>
+    <div
+      className={'history-chart-plot scope-plot-shell mode-' + tool + (panning ? ' is-panning' : '')}
+      ref={setPlot}
+      tabIndex={0}
+      onKeyDown={e => {
+        if (e.key === 'a' || e.key === 'A') setYView(null)
+        else if (e.key === 'r' || e.key === 'R') { setView(null); onViewportChange(null); setYView(null); setHover(null) }
+        else if (e.key === 'c' || e.key === 'C') toggleAbCursors()
+        else if (e.key === '+' || e.key === '=') focusRange((start + end) / 2, span / 2)
+        else if (e.key === '-') focusRange((start + end) / 2, span * 2)
+      }}
+    >
+      <div className="scope-hud-badges">
+        <span className="scope-hud-pill">X: {formatDivTime(span, 10)}</span>
+        {yView && <span className="scope-hud-pill">Y: {tickNum(ySpan / 5)}{relative ? '%' : ''}/div</span>}
+        {refining && <span className="scope-hud-pill is-refining">{english ? 'Refining…' : '精细波形加载中…'}</span>}
+      </div>
       {scaleValid ? <svg width="100%" height="100%" role="img" aria-label={t('tabCurve')} style={{ touchAction: 'none' }}
-        onPointerDown={e => { if (e.button !== 0) return; if (e.pointerType === 'touch') { setHover(pointerTime(e)); e.currentTarget.setPointerCapture(e.pointerId); return }; const time = pointerTime(e), value = pointerValue(e); dragRef.current = { start: time, end: time, fromY: value, toY: value }; setDrag(dragRef.current); setHover(null); e.currentTarget.setPointerCapture(e.pointerId) }}
-        onPointerMove={e => { const time = pointerTime(e); if (dragRef.current) { dragRef.current.end = time; dragRef.current.toY = pointerValue(e); setDrag({ ...dragRef.current }) } else setHover(time) }}
+        onPointerDown={e => {
+          if (e.button !== 0) return
+          const rect = e.currentTarget.getBoundingClientRect()
+          const localX = e.clientX - rect.left
+          if (e.pointerType === 'touch') { setHover(pointerTime(e)); e.currentTarget.setPointerCapture(e.pointerId); return }
+          if (activeComparison.a && Math.abs(localX - x(activeComparison.a.time)) <= 10) {
+            panRef.current = { kind: 'cursor', slot: 'a' }; e.currentTarget.setPointerCapture(e.pointerId); return
+          }
+          if (activeComparison.b && Math.abs(localX - x(activeComparison.b.time)) <= 10) {
+            panRef.current = { kind: 'cursor', slot: 'b' }; e.currentTarget.setPointerCapture(e.pointerId); return
+          }
+          if (tool === 'box' || e.shiftKey) {
+            const time = pointerTime(e), value = pointerValue(e)
+            dragRef.current = { start: time, end: time, fromY: value, toY: value }; setDrag(dragRef.current); setHover(null); e.currentTarget.setPointerCapture(e.pointerId)
+            return
+          }
+          panRef.current = { kind: 'pan', startX: e.clientX, startY: e.clientY, initStart: start, initEnd: end, initYMin: yMin, initYMax: yMax, yAxisOnly: localX < L, moved: false }
+          setPanning(true)
+          e.currentTarget.setPointerCapture(e.pointerId)
+        }}
+        onPointerMove={e => {
+          const time = pointerTime(e)
+          if (dragRef.current) { dragRef.current.end = time; dragRef.current.toY = pointerValue(e); setDrag({ ...dragRef.current }); return }
+          const activePan = panRef.current
+          if (activePan) {
+            if (activePan.kind === 'cursor') { captureSlotAt(activePan.slot, time); return }
+            const dx = e.clientX - activePan.startX, dy = e.clientY - activePan.startY
+            if (Math.abs(dx) > 3 || Math.abs(dy) > 3) activePan.moved = true
+            if (!activePan.moved) return
+            if (activePan.yAxisOnly) {
+              const nextY = panYRange(activePan.initYMin, activePan.initYMax, dy / ph)
+              if (nextY) setYView(nextY)
+              return
+            }
+            const nextRange = panTimeRange(activePan.initStart, activePan.initEnd, dx / pw, range)
+            setView(nextRange)
+            if (yView) {
+              const nextY = panYRange(activePan.initYMin, activePan.initYMax, dy / ph)
+              if (nextY) setYView(nextY)
+            }
+            setHover(null)
+            return
+          }
+          setHover(time)
+        }}
         onPointerUp={e => {
           const selection = dragRef.current
           dragRef.current = null; setDrag(null)
+          const activePan = panRef.current
+          panRef.current = null; setPanning(false)
           if (e.currentTarget.hasPointerCapture(e.pointerId)) e.currentTarget.releasePointerCapture(e.pointerId)
           if (selection) {
             selection.end = pointerTime(e); selection.toY = pointerValue(e)
@@ -1734,35 +2217,56 @@ function ChartBody({ queryContextKey, pointLabels, valueMode, t, registers, sele
             if (zoomX) focusRange((selection.start + selection.end) / 2, Math.abs(selection.end - selection.start))
             if (zoomY) setYView({ min: Math.min(selection.fromY, selection.toY), max: Math.max(selection.fromY, selection.toY) })
             if (!zoomX && !zoomY) setHover(pointerTime(e))
+            return
+          }
+          if (activePan && activePan.kind === 'pan') {
+            if (!activePan.moved) { setHover(pointerTime(e)); return }
+            if (!activePan.yAxisOnly) {
+              const dx = e.clientX - activePan.startX
+              applyViewport(panTimeRange(activePan.initStart, activePan.initEnd, dx / pw, range))
+            }
           }
         }}
-        onPointerCancel={() => { dragRef.current = null; setDrag(null) }}
-        onLostPointerCapture={() => { dragRef.current = null; setDrag(null) }}
+        onPointerCancel={() => { dragRef.current = null; setDrag(null); panRef.current = null; setPanning(false) }}
+        onLostPointerCapture={() => { dragRef.current = null; setDrag(null); panRef.current = null; setPanning(false) }}
+        onPointerLeave={() => { if (!dragRef.current && !panRef.current) setHover(null) }}
         onDoubleClick={() => { setView(null); onViewportChange(null); setYView(null); setHover(null) }}>
         <defs><clipPath id={clipId}><rect x={L} y={T} width={pw} height={ph} /></clipPath></defs>
-        {yTicks(yMin, yMax, 5).map(value => <g key={value}><line x1={L} x2={size.w - R} y1={y(value)} y2={y(value)} stroke="var(--border-1)" /><text x={L - 8} y={y(value) + 4} textAnchor="end" fontSize={11} fill="var(--text-3)">{tickNum(value)}{relative ? '%' : ''}</text></g>)}
-        {timeTicks(start, end, Math.max(2, Math.floor(pw / 110))).map(time => <text key={time} x={x(time)} y={size.h - B + 20} textAnchor="middle" fontSize={11} fill="var(--text-3)">{tickTime(time, span)}</text>)}
+        {yTicks(yMin, yMax, 5).map(value => <g key={value}><line x1={L} x2={size.w - R} y1={y(value)} y2={y(value)} stroke="var(--border-1)" strokeDasharray="2 3" /><text x={L - 8} y={y(value) + 4} textAnchor="end" fontSize={11} fill="var(--text-3)">{tickNum(value)}{relative ? '%' : ''}</text></g>)}
+        {timeTicks(start, end, Math.max(2, Math.floor(pw / 110))).map(time => <g key={time}><line x1={x(time)} x2={x(time)} y1={T} y2={size.h - B} stroke="var(--border-1)" strokeDasharray="2 4" opacity={0.55} /><text x={x(time)} y={size.h - B + 20} textAnchor="middle" fontSize={11} fill="var(--text-3)">{tickTime(time, span)}</text></g>)}
         <g clipPath={`url(#${clipId})`}>
-          {([['A', activeComparison.a], ['B', activeComparison.b]] as const).map(([label, anchor], index) => anchor && anchor.time >= start && anchor.time <= end && <g key={label} className="history-comparison-marker" data-comparison-anchor={label}>
-            <line x1={x(anchor.time)} x2={x(anchor.time)} y1={T} y2={size.h - B} stroke={index ? '#a78bfa' : '#22d3ee'} strokeDasharray="6 4" />
-            <text x={x(anchor.time) + 4} y={T + 12 + index * 15} fill={index ? '#a78bfa' : '#22d3ee'} fontSize={12}>{label}</text>
+          {([['A', activeComparison.a], ['B', activeComparison.b]] as const).map(([label, anchor], index) => anchor && anchor.time >= start && anchor.time <= end && <g key={label} className="history-comparison-marker scope-cursor-handle" data-comparison-anchor={label}>
+            <line x1={x(anchor.time)} x2={x(anchor.time)} y1={T} y2={size.h - B} stroke="transparent" strokeWidth={14} />
+            <line x1={x(anchor.time)} x2={x(anchor.time)} y1={T} y2={size.h - B} stroke={index ? '#a78bfa' : '#22d3ee'} strokeWidth={1.5} strokeDasharray="6 4" />
+            <rect x={x(anchor.time) - 9} y={T + 2 + index * 18} width={18} height={16} rx={4} fill={index ? '#a78bfa' : '#22d3ee'} />
+            <text x={x(anchor.time)} y={T + 13 + index * 18} textAnchor="middle" fill="#0b1120" fontSize={10.5} fontWeight={700}>{label}</text>
           </g>)}
           {visibleSeries.filter(s => !hidden.has(s.id)).map(s => <g key={s.id}><path data-history-series={s.id} d={pathFor(s)} stroke={s.color} fill="none" strokeWidth={1.8} /><path data-history-markers={s.id} d={markerPathFor(s)} fill={s.color} /></g>)}
-          {hover !== null && !drag && <>
+          {hover !== null && !drag && !panning && <>
             <line x1={x(hover)} x2={x(hover)} y1={T} y2={size.h - B} stroke="var(--text-3)" strokeDasharray="4 4" />
             {readoutRows.filter(r => r.point).map(r => { const s = visibleSeries.find(s => s.id === r.id)!; return <circle key={r.id} cx={x(r.point![0])} cy={y(displayValue(r.point![1], s))} r={3.5} fill={r.color} stroke="var(--surface)" strokeWidth={1.5} /> })}
           </>}
           {drag && <rect className="zoom-box" x={Math.abs(x(drag.end) - x(drag.start)) > 8 ? x(Math.min(drag.start, drag.end)) : L} y={Math.abs(y(drag.toY) - y(drag.fromY)) > 8 ? y(Math.max(drag.fromY, drag.toY)) : T} width={Math.abs(x(drag.end) - x(drag.start)) > 8 ? Math.abs(x(drag.end) - x(drag.start)) : pw} height={Math.abs(y(drag.toY) - y(drag.fromY)) > 8 ? Math.abs(y(drag.toY) - y(drag.fromY)) : ph} />}
         </g>
-        {hover !== null && !drag && <ChartCursorTime time={hover} x={x(hover)} width={size.w} y={size.h - 24} />}
+        {hover !== null && !drag && !panning && <ChartCursorTime time={hover} x={x(hover)} width={size.w} y={size.h - 24} />}
       </svg> : <div className="hist-empty warn" role="status">{t('curveScaleUnavailable')}</div>}
       {scaleValid && !anyVisible && <div className="live-curve-empty">{t(hasSamples ? 'histNoVisible' : 'histEmpty')}</div>}
     </div>
+    <ScopeMinimap
+      bounds={range}
+      view={{ start, end }}
+      formatLabel={ts => tickTime(ts, range.end - range.start)}
+      english={english}
+      onChange={applyViewport}
+    />
+    <div className="scope-gesture-hint">
+      <span>{english ? 'Wheel: zoom X (down to 50ms) · Shift+Wheel / Y-axis: zoom Y · Drag: pan · Shift+Drag: box zoom · Double-click: reset' : '滚轮缩放时间（最细 50ms，自动加载高精度细节）· Shift+滚轮或左侧刻度区缩放Y轴 · 左键拖动平移 · Shift+拖动框选 · 双击复位'}</span>
+    </div>
     <div className="history-legend-head"><span>{t('histLegendHint')}</span><span>{t('histStatsHint')}</span></div>
     <div className="history-legend">
-      {visibleSeries.map(s => { const reg = registers.find(r => r.id === s.id); return <button key={s.id} className={'history-series-toggle' + (hidden.has(s.id) ? ' muted' : '')} aria-pressed={!hidden.has(s.id)} onClick={() => setHidden(old => { const next = new Set(old); if (next.has(s.id)) next.delete(s.id); else next.add(s.id); return next })}>
+      {visibleSeries.map(s => { const reg = registers.find(r => r.id === s.id); const pp = Number.isFinite(s.max) && Number.isFinite(s.min) ? s.max - s.min : NaN; return <button key={s.id} className={'history-series-toggle' + (hidden.has(s.id) ? ' muted' : '')} aria-pressed={!hidden.has(s.id)} onClick={() => setHidden(old => { const next = new Set(old); if (next.has(s.id)) next.delete(s.id); else next.add(s.id); return next })}>
         <span className="legend-swatch" style={{ background: s.color }} /><strong><PointLabel label={pointLabels.get(s.id)!} />{!pointLabels.get(s.id)!.qualified && <small> ({reg?.startAddress})</small>}</strong>
-        <span>Min <b>{Number.isFinite(s.min) ? reading(s.min, reg) : '—'}</b></span><span>Max <b>{Number.isFinite(s.max) ? reading(s.max, reg) : '—'}</b></span><span>{t('histLastValue')} <b>{s.last === null ? '—' : reading(s.last, reg)}</b></span>
+        <span>Min <b>{Number.isFinite(s.min) ? reading(s.min, reg) : '—'}</b></span><span>Max <b>{Number.isFinite(s.max) ? reading(s.max, reg) : '—'}</b></span><span>P-P <b>{Number.isFinite(pp) ? reading(pp, reg) : '—'}</b></span><span>{t('histLastValue')} <b>{s.last === null ? '—' : reading(s.last, reg)}</b></span>
       </button> })}
     </div>
     <p className="chart-hint history-sampling-note">{t('histSamplingNote')}{relative && ' ' + t('histRelativeNote')}{mixedUnits && !relative && ' ' + t('mixedUnitsHint')}</p>
@@ -1824,172 +2328,26 @@ function RawDataView({ t, device }: { t: T; device: Device | null }) {
         <DiagnosticsCleanupButton device={device} disabled={paused} english={t('cancel') === 'Cancel'} onCleared={result => { setClearedToken(result.token); if (mounted.current && readerRef.current === reader) { reader.invalidate(); void load() } }} />
       </div>
       <RawFramesStatus state={state} paused={paused} english={t('cancel') === 'Cancel'} sharedSerial={device.transport === 'rtu'} exceptionFocus={{ active: onlyExceptions, shown: visibleFrames.length, change: active => setExceptionReader(active ? reader : null) }} />
-      {visibleFrames.length > 0 && <div className="toolbar" aria-label={t('cancel') === 'Cancel' ? 'Capture pages' : '捕获分页'}>
-        <span role="status">{t('cancel') === 'Cancel' ? 'Showing records' : '显示记录'} {pageStart + 1}–{pageEnd} / {visibleFrames.length}</span>
-        <button className="btn" type="button" disabled={pageStart === 0} onClick={() => showPage(pageIndex + 1)}>{t('cancel') === 'Cancel' ? 'Previous 20 records' : '前20条'}</button>
-        <button className="btn" type="button" disabled={pageIndex === 0} onClick={() => showPage(pageIndex - 1)}>{t('cancel') === 'Cancel' ? 'Next 20 records' : '后20条'}</button>
+      {visibleFrames.length > 0 && <div className="toolbar raw-pager-bar" aria-label={t('cancel') === 'Cancel' ? 'Capture pages' : '捕获分页'}>
+        <span className="kv" role="status">{t('cancel') === 'Cancel' ? 'Showing records' : '显示记录'} {pageStart + 1}–{pageEnd} / {visibleFrames.length}</span>
+        <button className="btn btn-sm" type="button" disabled={pageStart === 0} onClick={() => showPage(pageIndex + 1)}>{t('cancel') === 'Cancel' ? 'Previous 20 records' : '前20条'}</button>
+        <button className="btn btn-sm" type="button" disabled={pageIndex === 0} onClick={() => showPage(pageIndex - 1)}>{t('cancel') === 'Cancel' ? 'Next 20 records' : '后20条'}</button>
       </div>}
-      {visibleFrames.length > 20 && <p className="chart-hint">{t('cancel') === 'Cancel' ? '20 records per segment in returned order, starting at the end. Full capture bytes remain viewable. Refreshes may move records; pause page reads for inspection. This is not a fixed snapshot across segments.' : '按返回顺序每段20条，默认显示末段；可逐段查看完整捕获字节。刷新会移动记录，逐条核对请先暂停页面读取；跨段不是固定快照。'}</p>}
-      <div style={{ fontFamily: 'ui-monospace, Consolas, monospace', fontSize: 12, maxHeight: '60vh', overflow: 'auto', background: 'var(--surface)', color: 'var(--text-1, #eee)', borderRadius: 6, padding: 8 }}>
+      {visibleFrames.length > 20 && <p className="sr-only">{t('cancel') === 'Cancel' ? '20 records per segment in returned order, starting at the end. Full capture bytes remain viewable. Refreshes may move records; pause page reads for inspection. This is not a fixed snapshot across segments.' : '按返回顺序每段20条，默认显示末段；可逐段查看完整捕获字节。刷新会移动记录，逐条核对请先暂停页面读取；跨段不是固定快照。'}</p>}
+      <div className="raw-console">
         {visibleFrames.length === 0 ? null : (
           pageFrames.map((f) => (
-            <div key={f.id} style={{ display: 'flex', gap: 10, padding: '1px 0', borderBottom: '1px solid var(--border-1, #222)' }}>
-              <span title={f.timestamp} style={{ color: 'var(--text-3, #888)', whiteSpace: 'nowrap', flexShrink: 0 }}>{f.timestamp}</span>
-              <span style={{ color: f.direction === 'tx' ? 'var(--accent)' : 'var(--success)', minWidth: 28, fontWeight: 600 }}>{dir(f.direction)}</span>
-              <span style={{ minWidth: 40, color: 'var(--text-2, #bbb)' }}>{f.slaveId != null ? 'slave ' + f.slaveId : ''}</span>
-              <span style={{ minWidth: 44, color: 'var(--text-2, #bbb)' }}>FC{f.functionCode ?? '?'}{f.isException ? ' (err ' + (f.exceptionCode ?? '?') + ')' : ''}</span>
-              <span style={{ color: 'var(--text-3, #999)', minWidth: 40 }}>{f.byteLength}B</span>
-              <span style={{ wordBreak: 'break-all' }}>{f.hex ? f.hex.replace(/(..)/g, '$1 ').replace(/\s+$/, '') : ''}</span>
+            <div key={f.id} className={'raw-row' + (f.isException ? ' is-exception' : '')}>
+              <span title={f.timestamp} className="raw-ts">{f.timestamp}</span>
+              <span className={'raw-dir ' + (f.direction === 'tx' ? 'tx' : 'rx')}>{dir(f.direction)}</span>
+              <span className="raw-slave">{f.slaveId != null ? 'S' + f.slaveId : '—'}</span>
+              <span className="raw-fc">FC{f.functionCode ?? '?'}{f.isException ? ' (err ' + (f.exceptionCode ?? '?') + ')' : ''}</span>
+              <span className="raw-len">{f.byteLength}B</span>
+              <span className="raw-hex">{f.hex ? f.hex.replace(/(..)/g, '$1 ').replace(/\s+$/, '') : ''}</span>
             </div>
           ))
         )}
       </div>
-    </div>
-  )
-}
-
-function FirmwareView({ t, device }: { t: T; device: Device }) {
-  const [firmwares, setFirmwares] = useState<any[]>([])
-  const [status, setStatus] = useState<any>({ state: 'idle' })
-  const [msg, setMsg] = useState('')
-  const [busy, setBusy] = useState(false)
-  const [statusError, setStatusError] = useState('')
-  const fileInput = useRef<HTMLInputElement>(null)
-  const upgradeLock = useRef(false)
-  const pendingUpgrade = useRef<{ deviceId: number; requestId: string; body: string } | null>(null)
-
-  const refresh = useCallback(async () => { try { setFirmwares(await api.get('/api/firmwares')) } catch (e: any) { setMsg(t('loadFailed') + ': ' + (e?.message ?? '')) } }, [t])
-  useEffect(() => { void refresh() }, [refresh])
-
-  useEffect(() => {
-    let alive = true
-    const poll = async () => { try { const s = await api.get('/api/ota/status?device_id=' + device.id); if (alive) { setStatus(s); setStatusError('') } } catch (e: any) { if (alive) setStatusError(e?.message ?? String(e)) } }
-    void poll()
-    const timer = setInterval(poll, 1000)
-    return () => { alive = false; clearInterval(timer) }
-  }, [device.id])
-
-  const onFile = async (e: any) => {
-    const file = e.target.files?.[0]
-    if (!file) return
-    setBusy(true); setMsg('')
-    try {
-      const buf = await file.arrayBuffer()
-      const res = await fetch('/api/firmware/upload?name=' + encodeURIComponent(file.name), { method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: buf })
-      if (!res.ok) throw new Error('HTTP ' + res.status)
-      await refresh()
-      setMsg(t('fwUploaded'))
-    } catch (err: any) { setMsg(t('fwUploadErr') + ' ' + (err?.message ?? '')) }
-    finally { setBusy(false); e.target.value = '' }
-  }
-
-  const upgrade = async (firmware: { id: number; name: string; size: number; crc32: number }) => {
-    if (upgradeLock.current) return
-    if (!window.confirm(label(`确认使用 ${firmware.name} 升级 ${device.name}？`, `Upgrade ${device.name} with ${firmware.name}?`))) return
-    const bytes = crypto.getRandomValues(new Uint8Array(16))
-    bytes[6] = (bytes[6] & 15) | 64
-    bytes[8] = (bytes[8] & 63) | 128
-    const hex = Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('')
-    const requestId = [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join('-')
-    const body = JSON.stringify({
-      request_id: requestId, device_id: device.id, firmware_id: firmware.id, expected_device: otaWriteTarget(device), size: firmware.size, crc32: firmware.crc32 >>> 0,
-    })
-    await submitUpgrade({ deviceId: device.id, requestId, body })
-  }
-  const submitUpgrade = async (pending: NonNullable<typeof pendingUpgrade.current>) => {
-    if (upgradeLock.current) return
-    upgradeLock.current = true
-    pendingUpgrade.current = pending
-    setBusy(true); setMsg('')
-    try {
-      const response = await fetch('/api/ota/upgrade/bound', { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-probestation-write': '1' }, body: pending.body })
-      const result = await response.json()
-      if (!response.ok) {
-        if (response.status >= 400 && response.status < 500 || result.outcome === 'not-started') pendingUpgrade.current = null
-        throw new Error(result.error ?? 'HTTP ' + response.status)
-      }
-      if (result.task_id !== pending.requestId || result.device_id !== pending.deviceId) throw new Error(label('升级回执与请求不一致。', 'Upgrade receipt does not match the request.'))
-      setStatus(await api.get('/api/ota/status?device_id=' + pending.deviceId + '&task_id=' + pending.requestId))
-      pendingUpgrade.current = null
-      setMsg(t('fwStarted'))
-    } catch (err: any) { setMsg((pendingUpgrade.current ? label('升级请求结果待查：', 'Upgrade request outcome unverified: ') : t('fwUpgradeErr') + ' ') + (err?.message ?? '')) }
-    finally { setBusy(false); upgradeLock.current = false }
-  }
-  const checkUpgrade = async () => {
-    const pending = pendingUpgrade.current
-    if (!pending || pending.deviceId !== device.id) return
-    setBusy(true)
-    try {
-      const result = await api.get('/api/ota/status?device_id=' + pending.deviceId + '&task_id=' + pending.requestId)
-      if (result.task_id !== pending.requestId) {
-        setMsg(label('尚未查到原请求，请核对服务状态与升级记录。', 'The original request has no receipt yet. Check the service and upgrade record.'))
-        return
-      }
-      pendingUpgrade.current = null
-      setStatus(result)
-      setMsg('')
-    } catch (err: any) { setMsg(err?.message ?? String(err)) }
-    finally { setBusy(false) }
-  }
-
-  const remove = async (fid: number, name: string) => {
-    if (!window.confirm(t('confirmDeleteFirmware').replace('{name}', name))) return
-    setBusy(true); setMsg('')
-    try { await api.del('/api/firmwares/' + fid); await refresh() }
-    catch (err: any) { setMsg(t('fwDeleteErr') + ' ' + (err?.message ?? '')) }
-    finally { setBusy(false) }
-  }
-
-  const state = status.state ?? 'idle'
-  const active = ['starting', 'transferring', 'verifying'].includes(state)
-  const unverifiedRequest = pendingUpgrade.current?.deviceId === device.id
-  const pct = Math.max(0, Math.min(100, Number(status.percent) || 0))
-  const chinese = t('tabFirmware') === '固件'
-  const label = (zh: string, en: string) => chinese ? zh : en
-  const stateNames: Record<string, string> = {
-    idle: label('等待升级', 'Ready'), starting: label('正在准备', 'Preparing'),
-    transferring: label('正在传输', 'Transferring'), verifying: label('正在校验', 'Verifying'),
-    done: label('升级完成', 'Completed'), failed: label('升级失败', 'Failed'), aborted: label('已中止', 'Aborted'),
-    unknown: label('结果待核实', 'Result unverified'),
-  }
-  const abort = async () => {
-    setBusy(true)
-    try { await api.post('/api/ota/abort', { device_id: device.id }); setStatus(await api.get('/api/ota/status?device_id=' + device.id)) }
-    catch (e: any) { setMsg(t('operationFailed') + ': ' + (e?.message ?? '')) }
-    finally { setBusy(false) }
-  }
-  return (
-    <div className="firmware-dashboard">
-      <section className="chart-wrap firmware-status-card">
-        <div className="fw-section-head">
-          <div><div className="section-eyebrow">{label('目标设备', 'Target device')}</div><h3>{device.name}</h3><p className="kv">{device.transport.toUpperCase()} · {device.transport === 'rtu' ? device.serialPath : device.ip + ':' + device.port}</p></div>
-          <span className={'status-badge' + (state === 'done' ? ' on' : '')} role="status">{stateNames[state] || state}</span>
-        </div>
-        <div className="fw-progress-summary"><strong>{pct}<small>%</small></strong><span className="kv">{state === 'idle' ? label('从下方选择固件开始升级', 'Choose firmware below to begin') : `${status.currentBlock ?? 0} / ${status.totalBlocks ?? 0} ${label('数据块', 'blocks')}`}</span>
-          {active && <button className="btn danger" disabled={busy || state === 'verifying'} onClick={() => void abort()}>{t('fwAbort')}</button>}
-        </div>
-        <div className="fw-bar" role="progressbar" aria-label={t('fwState')} aria-valuemin={0} aria-valuemax={100} aria-valuenow={pct}><div style={{ width: pct + '%' }} /></div>
-        <div className="fw-stages">{['starting', 'transferring', 'verifying', 'done'].map((step, i) => <span key={step} className={state === step ? 'current' : ''}><b>{i + 1}</b>{[label('准备', 'Prepare'), label('传输', 'Transfer'), label('校验', 'Verify'), label('完成', 'Complete')][i]}</span>)}</div>
-        {status.error && <div className="fw-err" role="alert">{status.error}</div>}
-        {statusError && <div className="fw-err" role="alert">{label('升级状态暂时无法更新：', 'Status update unavailable: ')}{statusError}</div>}
-      </section>
-      <section className="chart-wrap firmware-library">
-        <div className="fw-section-head"><div><h3>{label('固件库', 'Firmware library')} <span className="fw-count">{firmwares.length}</span></h3><p className="kv">{label('上传文件后，可选择固件升级当前设备', 'Upload a file, then upgrade the current device')}</p></div>
-          <input ref={fileInput} type="file" hidden onChange={onFile} disabled={busy || active} />
-          <button className="btn primary" disabled={busy || active} onClick={() => fileInput.current?.click()}>＋ {t('fwUpload')}</button>
-        </div>
-        {msg && <div className="fw-feedback" role="status">{msg}</div>}
-        {unverifiedRequest && <button className="btn" disabled={busy} onClick={() => void checkUpgrade()}>{label('查询本次升级', 'Check this upgrade')}</button>}
-        {unverifiedRequest && !active && state !== 'unknown' && <button className="btn" disabled={busy} onClick={() => { if (pendingUpgrade.current) void submitUpgrade(pendingUpgrade.current) }}>{label('重试原请求', 'Retry original request')}</button>}
-        <div className="fw-list">
-          {firmwares.length === 0 && <div className="fw-empty"><span aria-hidden="true">⇧</span><strong>{t('firmwareHint')}</strong><p>{label('点击右上方“上传固件”添加第一个文件', 'Use Upload firmware to add your first file')}</p></div>}
-          {firmwares.map(f => <div key={f.id} className="fw-item">
-            <div className="fw-file-icon" aria-hidden="true">BIN</div>
-            <div className="fw-file-info"><div className="fw-name" title={f.name}>{f.name}</div><div className="fw-file-meta"><span>{fmtBytes(f.size)}</span><span>{label('版本', 'Version')} {f.version || '—'}</span><code>CRC32 {(f.crc32 >>> 0).toString(16).padStart(8, '0').toUpperCase()}</code></div></div>
-            <div className="fw-file-actions"><button className="btn" disabled={busy || active || unverifiedRequest || state === 'unknown' || !!statusError} onClick={() => void upgrade(f)}>{t('fwUpgrade')}</button><button className="btn danger" disabled={busy || active} aria-label={t('fwDelete') + ' ' + f.name} onClick={() => void remove(f.id, f.name)}>{t('fwDelete')}</button></div>
-          </div>)}
-        </div>
-      </section>
     </div>
   )
 }
