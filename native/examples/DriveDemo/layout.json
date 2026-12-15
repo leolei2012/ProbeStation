@@ -1,0 +1,14 @@
+{
+  "format": "probestation-layout",
+  "version": 2,
+  "projectId": "c326401e-346c-4d1d-b4bb-00b3fa25104d",
+  "startupPage": "dashboard",
+  "dashboard": {},
+  "qml": {
+    "selected": 1,
+    "interfaces": [],
+    "templates": {
+      "1": "HMI/驱动仪表.json"
+    }
+  }
+}

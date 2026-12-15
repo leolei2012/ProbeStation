@@ -1,0 +1,21 @@
+.db-backups { color: var(--text-1); font-size: 13px; line-height: 1.6; }
+.db-backups .dbb-line, .db-backups .dbb-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.db-backups .dbb-line { justify-content: space-between; }
+.db-backups .dbb-line > div:first-child { flex: 1 1 280px; min-width: 0; }
+.db-backups .dbb-tools { gap: 7px; }
+.db-backups .dbb-tools :is(select, input[type=time]) {
+  height: 32px; padding: 0 9px; font: inherit; color: var(--text-1);
+  background: var(--surface); border: 1px solid var(--border-2); border-radius: var(--radius-sm, 8px);
+}
+.db-backups .dbb-tools label { display: flex; align-items: center; gap: 6px; margin-right: auto; }
+.db-backups p, .db-backups code { font-size: 12px; color: var(--text-3); margin: 4px 0 0; overflow-wrap: anywhere; }
+.db-backups .dbb-path, .db-backups code { font-family: var(--font-code); user-select: all; }
+.db-backups .dbb-item, .db-backups .dbb-schedule { padding-top: 14px; margin-top: 14px; border-top: 1px solid var(--border-1); }
+.db-backups .dbb-note { margin-top: 12px; padding: 14px; background: var(--surface-subtle); border-radius: var(--radius-md, 12px); }
+.db-backups .dbb-note .dbb-tools { margin-top: 12px; }
+.db-backups .dbb-notice { color: var(--success); margin-top: 10px; }
+.db-backups .dbb-error { color: var(--error); margin-top: 10px; }
+.db-backups .dbb-empty { text-align: center; padding: 28px 0; }
+.db-backups .settings-line, .db-backups .settings-inline { flex-wrap: wrap; }
+.db-backups .settings-line { padding: 0; }
+.db-backups .settings-line > div:first-child { flex: 1 1 280px; }

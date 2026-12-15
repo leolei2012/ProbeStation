@@ -1,0 +1,139 @@
+#include "window.h"
+#include "gateway.h"
+#include "assistant.h"
+#include <QtNetwork>
+#include <QtTest>
+#include <QtWidgets>
+using namespace ps;
+using J = QJsonObject;
+using A = QJsonArray;
+class RestTests : public QObject {
+    Q_OBJECT
+  private slots:
+    void resources() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        Window w(dir.path());
+        QString error;
+        QVERIFY2(w.initialize(error), qPrintable(error));
+        Operations op(&w);
+        Assistant panel(dir.filePath("layout.ini"), [] { return QString(); });
+        op.attach(&panel);
+        Call handler = [&](QString action, J args, Reply done) { op.call(action, args, done); };
+        Gateway ro(nullptr, handler), rw(nullptr, handler);
+        QVERIFY(ro.start(false, 0, 0, false, error));
+        QVERIFY(rw.start(false, 0, 0, true, error));
+        QNetworkAccessManager manager;
+        QJsonDocument data;
+        auto request = [&](QByteArray method, QString path, J body = {}, bool readOnly = false) {
+            auto port = (readOnly ? ro : rw).port(false);
+            QNetworkRequest req{QUrl(QString("http://127.0.0.1:%1/api/").arg(port) + path)};
+            req.setHeader(QNetworkRequest::ContentTypeHeader, "application/json");
+            auto reply = manager.sendCustomRequest(
+                req, method, body.isEmpty() ? QByteArray() : QJsonDocument(body).toJson());
+            QEventLoop loop;
+            connect(reply, &QNetworkReply::finished, &loop, &QEventLoop::quit);
+            QTimer::singleShot(5000, &loop, &QEventLoop::quit);
+            loop.exec();
+            auto status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+            data = QJsonDocument::fromJson(reply->readAll());
+            reply->deleteLater();
+            return status;
+        };
+        QCOMPARE(request("GET", "routes", {}, true), 200);
+        QVERIFY(!data.toJson().contains("write_register"));
+        QCOMPARE(request("POST", "devices", {}, true), 403);
+        QCOMPARE(request("GET", "routes"), 200);
+        QSet<QString> routes;
+        for (QJsonValue entry : data.array())
+            routes.insert(entry["method"].toString() + " " + entry["path"].toString());
+        QCOMPARE(routes.size(), data.array().size());
+        QVERIFY(routes.contains("POST /api/ai/models"));
+        QVERIFY(routes.contains("GET /api/devices/:device_id/schedule"));
+        QCOMPARE(request("GET", "ai/providers"), 200);
+        QCOMPARE(data.object().value("providers").toArray().size(), 17);
+        const auto profile = J{{"provider", "custom"},
+                               {"url", "http://127.0.0.1:5050/v1/chat/completions"},
+                               {"model", "demo"},
+                               {"apiKey", "only-in-memory"}};
+        QCOMPARE(request("PUT", "ai/providers/local", profile, true), 403);
+        QCOMPARE(request("PUT", "ai/providers/local", profile), 200);
+        QCOMPARE(request("GET", "ai/settings"), 200);
+        QCOMPARE(data.object().value("id").toString(), "local");
+        QVERIFY(data.object().value("hasKey").toBool());
+        QVERIFY(!data.toJson().contains("only-in-memory"));
+        QCOMPARE(request("DELETE", "ai/providers/local"), 200);
+        QCOMPARE(request("GET", "ai/providers"), 200);
+        QVERIFY(data.object().value("configured").toArray().isEmpty());
+        QCOMPARE(request("POST", "tools/rest.get_config"), 404);
+        QCOMPARE(request("GET", "devices/1?device_id=2"), 400);
+        QCOMPARE(request("POST", "devices",
+                         {{"name", "test"}, {"transport", "demo"}, {"pollMode", "step"}, {"frameGap", 5}}),
+                 200);
+        auto id = data.object().value("id").toInt();
+        QVERIFY(id > 0);
+        auto device = "devices/" + QString::number(id);
+        auto group = "groups/" + QString::number(id) + ":1";
+        QCOMPARE(request("POST", device + "/groups",
+                         {{"name", "G"}, {"start_address", 1}, {"quantity", 2}, {"priority", 1}}),
+                 200);
+        QCOMPARE(request("GET", device + "/schedule"), 200);
+        QCOMPARE(data.object().value("pollMode").toString(), "step");
+        QCOMPARE(request("GET", group + "/registers"), 200);
+        QCOMPARE(data.array().size(), 2);
+        auto rid = data.array().first().toObject().value("register_id").toString();
+        QCOMPARE(request("GET", "registers/" + rid), 200);
+        auto rev = data.object().value("expected");
+        QCOMPARE(request("POST", "registers/" + rid + "/alarms",
+                         {{"operator", ">="}, {"threshold", 0}, {"expected_context", rev}}),
+                 200);
+        QCOMPARE(request("GET", "alarms"), 200);
+        QCOMPARE(data.array().size(), 1);
+        QCOMPARE(request("PUT", device + "/active", {{"active", true}}), 200);
+        QCOMPARE(request("GET", device + "/latest"), 200);
+        QVERIFY(!data.array().isEmpty());
+        QCOMPARE(request("PUT", group + "/paused", {{"paused", true}}), 200);
+        QCOMPARE(request("PUT", device + "/active", {{"active", false}}), 200);
+        auto end = QDateTime::currentMSecsSinceEpoch();
+        auto query = QString("?device_id=%1&start=0&end=%2").arg(id).arg(end + 1);
+        QCOMPARE(request("GET", "history" + query), 200);
+        QVERIFY(!data.object().value("rows").toArray().isEmpty());
+        QCOMPARE(request("GET", "database"), 200);
+        QCOMPARE(request("GET", "history/alarms" + query), 200);
+        QVERIFY(!data.array().isEmpty());
+        QCOMPARE(request("GET", "history/curve" + query + "&register_id=" + rid), 200);
+        QVERIFY(!data.object().value("points").toArray().isEmpty());
+        J batch{{"devices", A{id}}, {"start", 0}, {"end", end + 1}};
+        QCOMPARE(request("POST", "exports/estimate", batch, true), 200);
+        QVERIFY(data.array().first().toObject().value("rows").toInt() > 0);
+        QCOMPARE(request("POST", "exports", batch, true), 403);
+        QCOMPARE(request("POST", "exports", batch), 200);
+        auto job = "exports/" + data.object().value("id").toString();
+        QTRY_VERIFY(request("GET", job) == 200 && data.object().value("state") == "completed");
+        QCOMPARE(request("GET", job + "/" + QString::number(id)), 200);
+        QVERIFY(!data.object().value("base64").toString().isEmpty());
+        QCOMPARE(request("POST", "experiments",
+                         {{"device_id", id}, {"title", "test"}, {"start", 0}, {"end", end + 1}}),
+                 200);
+        auto experiment = "experiments/" + data.object().value("id").toString();
+        QCOMPARE(request("DELETE", experiment), 400);
+        QCOMPARE(request("PATCH", experiment, {{"locked", false}}), 200);
+        QCOMPARE(request("DELETE", experiment), 200);
+        QCOMPARE(request("POST", "firmware", {{"file", "../test.bin"}, {"base64", "YWJj"}}), 400);
+        QCOMPARE(request("POST", "firmware", {{"file", "test.bin"}, {"base64", "YWJj"}}), 200);
+        auto hash = data.object().value("sha256");
+        QCOMPARE(request("POST", "upgrade", {{"device_id", id}, {"file", "test.bin"}, {"sha256", hash}}),
+                 400);
+        QCOMPARE(request("DELETE", "firmware/test.bin", {{"sha256", hash}}), 200);
+        QCOMPARE(request("GET", "config"), 200);
+        auto configs = data.object();
+        QCOMPARE(request("POST", "config/preview", configs), 200);
+        QCOMPARE(request("POST", "config/import", configs), 400);
+        configs["confirm"] = true;
+        QCOMPARE(request("POST", "config/import", configs), 200);
+        QCOMPARE(request("GET", "devices"), 200);
+        QCOMPARE(data.array().size(), 2);
+    }
+};
+QTEST_MAIN(RestTests)
+#include "rest_tests.moc"

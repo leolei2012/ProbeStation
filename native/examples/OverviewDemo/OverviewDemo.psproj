@@ -1,0 +1,13 @@
+{
+  "format": "probestation-project",
+  "version": 3,
+  "projectId": "b151fab0-c669-4055-9cd8-97e54e70e7e0",
+  "device": {
+    "name": "2 号压缩机 · 点位总览",
+    "transport": "demo",
+    "interval": 1000,
+    "slave": false
+  },
+  "layout": "layout.json",
+  "points": "points.json"
+}

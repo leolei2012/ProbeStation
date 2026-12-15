@@ -1,0 +1,5 @@
+{
+  "format": "probestation-qml-1",
+  "name": "点位总览",
+  "qml": "qml/点位总览.qml"
+}

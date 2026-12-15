@@ -1,0 +1,13 @@
+{
+  "format": "probestation-project",
+  "version": 3,
+  "projectId": "e421407a-5bfc-4cfd-8d03-f59e905d0f94",
+  "device": {
+    "name": "3 号压缩机 · 组件式 HMI",
+    "transport": "demo",
+    "interval": 500,
+    "slave": false
+  },
+  "layout": "layout.json",
+  "points": "points.json"
+}

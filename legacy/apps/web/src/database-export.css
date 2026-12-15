@@ -1,0 +1,67 @@
+.dbx {
+  display: grid;
+  gap: 16px;
+  min-width: 0;
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--text-1);
+  container-type: inline-size;
+}
+.dbx-main {
+  display: grid;
+  grid-template-columns: minmax(0, 1.28fr) minmax(310px, 1fr);
+  align-items: start;
+  gap: 16px;
+}
+.dbx-form, .dbx-preview, .dbx-task {
+  min-width: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 14px;
+  padding: 18px;
+  background: var(--surface);
+  border: 1px solid var(--border-1);
+  border-radius: var(--radius-lg);
+}
+.dbx h3 { margin: 0; font-size: 15px; font-weight: 550; }
+.dbx-line, .dbx-picker-head, .dbx-actions, .dbx-presets, .dbx-options label, .dbx-toggle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.dbx-line, .dbx-actions, .dbx-presets { flex-wrap: wrap; }
+.dbx-line { justify-content: space-between; }
+.dbx strong, .dbx .kv, .dbx-note, .dbx-error, .dbx-options span { overflow-wrap: anywhere; }
+.dbx-divide { padding-top: 16px; border-top: 1px solid var(--border-1); }
+.dbx input:not([type="checkbox"]), .dbx select { min-width: 0; max-width: 100%; height: 36px; font-size: 13px; }
+.dbx input[type="checkbox"] { accent-color: var(--brand); margin: 0; }
+.dbx-presets { gap: 5px; }
+.dbx-presets .btn { padding: 4px 10px; font-size: 12px; }
+.dbx .seg [aria-pressed="true"] { background: var(--item-active); color: var(--item-active-ink); }
+.dbx-fields { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(min(232px, 100%), 1fr)); }
+.dbx-fields label:not(.dbx-toggle) { display: grid; gap: 6px; min-width: 0; font-size: 12px; color: var(--text-2); }
+.dbx-fields input:not([type="checkbox"]), .dbx-fields select { width: 100%; box-sizing: border-box; font-variant-numeric: tabular-nums; }
+.dbx-toggle { align-self: end; min-height: 36px; cursor: pointer; }
+.dbx-picker-head input { flex: 1; }
+.dbx-options { max-height: 180px; overflow: auto; margin-top: 6px; }
+.dbx-options label { cursor: pointer; padding: 6px 9px; border-radius: var(--radius-sm); }
+.dbx-options label:hover { background: var(--surface-hover); }
+.dbx-result { background: var(--surface-tonal); border-radius: var(--radius-md); padding: 12px 16px; }
+.dbx-result strong { font-size: 26px; font-weight: 500; font-variant-numeric: tabular-nums; }
+.dbx-coverage-list { max-height: min(44vh, 420px); overflow: auto; }
+.dbx-coverage { padding: 12px 4px; }
+.dbx-coverage + .dbx-coverage { border-top: 1px solid var(--border-1); }
+.dbx-coverage strong { font-weight: 550; }
+.dbx-times { display: grid; grid-template-columns: max-content 1fr; gap: 3px 12px; margin: 6px 0; color: var(--text-2); font-size: 12px; }
+.dbx-times time { font-family: var(--font-code); font-variant-numeric: tabular-nums; }
+.dbx summary { cursor: pointer; }
+.dbx-note { font-size: 12px; color: var(--warn); }
+.dbx-error { color: var(--error); }
+.dbx-preview > .btn { min-height: 38px; }
+.dbx-task { gap: 8px; }
+.dbx-task progress { width: 100%; height: 7px; accent-color: var(--brand); }
+.dbx-task a { text-decoration: none; }
+@container (max-width: 760px) {
+  .dbx-main { grid-template-columns: minmax(0, 1fr); }
+  .dbx-form, .dbx-preview, .dbx-task { padding: 13px; }
+}

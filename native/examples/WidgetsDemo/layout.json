@@ -1,0 +1,18 @@
+{
+  "format": "probestation-layout",
+  "version": 2,
+  "projectId": "e421407a-5bfc-4cfd-8d03-f59e905d0f94",
+  "startupPage": "dashboard",
+  "dashboard": {
+    "version": 1,
+    "selected": 0,
+    "pages": [
+      "HMI/模拟采集.json"
+    ]
+  },
+  "qml": {
+    "selected": 0,
+    "components": true,
+    "interfaces": []
+  }
+}

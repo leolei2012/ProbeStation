@@ -1,0 +1,5 @@
+{
+  "format": "probestation-qml-1",
+  "name": "驱动仪表",
+  "qml": "qml/驱动仪表.qml"
+}

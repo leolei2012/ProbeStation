@@ -1,0 +1,14 @@
+{
+  "format": "probestation-layout",
+  "version": 2,
+  "projectId": "b151fab0-c669-4055-9cd8-97e54e70e7e0",
+  "startupPage": "dashboard",
+  "dashboard": {},
+  "qml": {
+    "selected": 2,
+    "interfaces": [],
+    "templates": {
+      "2": "HMI/点位总览.json"
+    }
+  }
+}

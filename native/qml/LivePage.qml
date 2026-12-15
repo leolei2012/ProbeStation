@@ -1,0 +1,513 @@
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+
+Item {
+    id: page
+    objectName: "livePage"
+    Theme { id: skin }
+    property string menuKey: ""
+    property bool menuWritable: false
+    property bool menuPlotted: false
+    readonly property var cols: [
+        { label: "点位", fill: true, align: Text.AlignLeft, padLeft: 0 },
+        { label: "地址 HEX", width: page.width < 880 ? 78 : 96, align: Text.AlignLeft, padLeft: 0 },
+        { label: "类型", width: page.width < 880 ? 64 : 78, align: Text.AlignLeft, padLeft: 0 },
+        { label: "原始值", width: page.width < 880 ? 84 : 108, align: Text.AlignRight, padLeft: 0 },
+        { label: "物理值", width: page.width < 880 ? 104 : 134, align: Text.AlignRight, padLeft: 0 },
+        { label: "告警", width: page.width < 880 ? 80 : 104, align: Text.AlignLeft, padLeft: 14 },
+        { label: "操作", width: 68, align: Text.AlignHCenter, padLeft: 0 }
+    ]
+
+    ColumnLayout {
+        anchors.fill: parent
+        spacing: 10
+
+        // Top toolbar
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: 8
+            TextBox {
+                id: search
+                objectName: "pointSearch"
+                searchable: true
+                Layout.fillWidth: true
+                Layout.maximumWidth: 330
+                placeholderText: "搜索点位名称、地址或分组…"
+                text: liveData.filterText
+                onTextEdited: liveData.filterText = text
+            }
+            ActionButton {
+                objectName: "onlyAlarms"
+                text: liveData.alarmCount > 0 ? "仅告警 (" + liveData.alarmCount + ")" : "仅告警"
+                checkable: true
+                danger: true
+                checked: liveData.onlyAlarms
+                onToggled: liveData.onlyAlarms = checked
+            }
+            Item { Layout.fillWidth: true }
+            ActionButton {
+                objectName: "managePoints"
+                text: "管理点位"
+                onClicked: station.managePoints("")
+            }
+            ActionButton {
+                objectName: "foldAll"
+                text: liveData.allFolded ? "展开分组" : "折叠分组"
+                onClicked: liveData.foldAll(!liveData.allFolded)
+            }
+        }
+
+        // The curve and diagnostics have independent docks beside the project rail.
+        Rectangle {
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            color: skin.surface
+            border.color: skin.stroke
+            radius: 11
+            clip: true
+
+            ColumnLayout {
+                anchors.fill: parent
+                spacing: 0
+
+                // Table column header
+                Rectangle {
+                    Layout.fillWidth: true
+                    implicitHeight: 34
+                    color: skin.inset
+                    RowLayout {
+                        anchors.fill: parent
+                        anchors.leftMargin: 40; anchors.rightMargin: 16
+                        spacing: 10
+                        Repeater {
+                            model: page.cols
+                            delegate: Text {
+                                required property var modelData
+                                text: modelData.label
+                                color: skin.muted
+                                font.pixelSize: 11
+                                font.weight: Font.DemiBold
+                                horizontalAlignment: modelData.align
+                                leftPadding: modelData.padLeft || 0
+                                Layout.fillWidth: !!modelData.fill
+                                Layout.preferredWidth: modelData.fill ? 100 : modelData.width
+                                elide: Text.ElideRight
+                            }
+                        }
+                    }
+                    Rectangle {
+                        anchors { left: parent.left; right: parent.right; bottom: parent.bottom }
+                        height: 1; color: skin.strokeSubtle
+                    }
+                }
+
+                ListView {
+                    id: list
+                    objectName: "readings"
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    clip: true
+                    model: liveData
+                    ScrollBar.vertical: SlimScrollBar {}
+                    delegate: Rectangle {
+                        id: row
+                        required property int index
+                        required property bool kindHeader
+                        required property int groupIndex
+                        required property string pointKey
+                        required property string rowName
+                        required property string groupDetail
+                        required property string lastSample
+                        required property bool folded
+                        required property bool canPause
+                        required property bool paused
+                        required property bool enabledGroup
+                        required property string pointAddress
+                        required property string decimalAddress
+                        required property string dataType
+                        required property string rawText
+                        required property string displayText
+                        required property string alarmLabel
+                        required property int warningCount
+                        required property bool fresh
+                        required property bool flash
+                        required property int curveIndex
+                        required property bool canWrite
+                        readonly property bool plotted: curveIndex >= 0
+                        readonly property bool alarmed: alarmLabel.length > 0
+                        readonly property color traceColor: curveIndex >= 0 ? liveData.traceColor(curveIndex) : skin.accent
+                        objectName: kindHeader ? "liveHeader" + groupIndex : "liveReading" + index
+                        width: list.width
+                        height: kindHeader ? 36 : 40
+                        color: kindHeader ? (over.hovered ? skin.raised : skin.inset)
+                             : alarmed ? (over.hovered ? (skin.dark ? "#3c2227" : "#fae0e2") : skin.badSoft)
+                             : over.hovered ? skin.raised : skin.surface
+                        opacity: kindHeader && !enabledGroup ? 0.58 : 1
+
+                        // Left curve-color indicator strip on plotted rows
+                        Rectangle {
+                            visible: !row.kindHeader && row.plotted
+                            anchors { left: parent.left; top: parent.top; bottom: parent.bottom; topMargin: 6; bottomMargin: 6 }
+                            width: 3
+                            radius: 1.5
+                            color: row.traceColor
+                        }
+
+                        Rectangle {
+                            anchors { left: parent.left; right: parent.right; bottom: parent.bottom }
+                            height: 1
+                            color: skin.strokeSubtle
+                        }
+
+                        // Group Header Row
+                        RowLayout {
+                            visible: row.kindHeader
+                            anchors.fill: parent
+                            anchors.leftMargin: 14; anchors.rightMargin: 14
+                            spacing: 8
+
+                            Canvas {
+                                Layout.preferredWidth: 12; Layout.preferredHeight: 12
+                                property bool collapsed: row.folded
+                                property color ink: skin.muted
+                                onCollapsedChanged: requestPaint()
+                                onInkChanged: requestPaint()
+                                onPaint: {
+                                    const ctx = getContext("2d")
+                                    ctx.reset()
+                                    ctx.strokeStyle = ink
+                                    ctx.lineWidth = 1.5
+                                    ctx.lineCap = "round"
+                                    ctx.lineJoin = "round"
+                                    ctx.beginPath()
+                                    if (collapsed) { ctx.moveTo(4, 2.5); ctx.lineTo(7.8, 6); ctx.lineTo(4, 9.5) }
+                                    else { ctx.moveTo(2.5, 4); ctx.lineTo(6, 7.8); ctx.lineTo(9.5, 4) }
+                                    ctx.stroke()
+                                }
+                            }
+
+                            Rectangle {
+                                implicitWidth: 6; implicitHeight: 6; radius: 3
+                                color: row.warningCount > 0 ? skin.bad : row.paused ? skin.warn : row.fresh ? skin.good : skin.accent
+                            }
+
+                            Text {
+                                text: row.rowName
+                                textFormat: Text.PlainText
+                                color: skin.text
+                                font.pixelSize: 13
+                                font.weight: Font.DemiBold
+                                elide: Text.ElideRight
+                                Layout.maximumWidth: 260
+                            }
+
+                            Rectangle {
+                                implicitHeight: 20; radius: 5
+                                implicitWidth: metaText.implicitWidth + 12
+                                color: skin.surface
+                                border.color: skin.strokeSubtle
+                                Text {
+                                    id: metaText
+                                    anchors.centerIn: parent
+                                    text: row.groupDetail
+                                    textFormat: Text.PlainText
+                                    color: skin.muted
+                                    font.pixelSize: 11
+                                    font.family: "Consolas"
+                                }
+                            }
+
+                            Rectangle {
+                                visible: row.warningCount > 0
+                                implicitHeight: 20; radius: 10
+                                implicitWidth: grpAlarm.implicitWidth + 12
+                                color: skin.badSoft
+                                border.color: skin.badStroke
+                                Text {
+                                    id: grpAlarm
+                                    anchors.centerIn: parent
+                                    text: "告警 " + row.warningCount
+                                    color: skin.bad; font.pixelSize: 11; font.weight: Font.DemiBold
+                                }
+                            }
+
+                            Item { Layout.fillWidth: true }
+
+                            Text {
+                                text: row.lastSample ? "更新 " + row.lastSample : ""
+                                color: skin.muted
+                                font.pixelSize: 11
+                                font.family: "Consolas"
+                            }
+
+                            ActionButton {
+                                visible: row.canPause
+                                text: row.paused ? "继续" : "暂停"
+                                compact: true
+                                implicitHeight: 24
+                                horizontalPadding: 10
+                                checked: row.paused
+                                onClicked: liveData.pauseGroup(row.groupIndex, !row.paused)
+                            }
+                        }
+
+                        // Subtle value-update pulse tint
+                        Rectangle {
+                            visible: !row.kindHeader
+                            x: rawVal.x - 8
+                            y: 6
+                            width: physVal.x + physVal.width - rawVal.x + 16
+                            height: row.height - 12
+                            radius: 6
+                            color: skin.accentSoft
+                            opacity: row.flash ? 0.55 : 0
+                            Behavior on opacity { NumberAnimation { duration: 420; easing.type: Easing.OutQuad } }
+                        }
+
+                        // Data Row
+                        RowLayout {
+                            visible: !row.kindHeader
+                            anchors.fill: parent
+                            anchors.leftMargin: 14; anchors.rightMargin: 16
+                            spacing: 10
+
+                            // Plot checkbox
+                            Rectangle {
+                                Layout.preferredWidth: 16; Layout.preferredHeight: 16
+                                radius: 5
+                                color: row.plotted ? row.traceColor : skin.inset
+                                border.width: row.plotted ? 0 : 1
+                                border.color: over.hovered ? skin.accent : skin.stroke
+                                Canvas {
+                                    anchors.fill: parent
+                                    visible: row.plotted
+                                    onVisibleChanged: if (visible) requestPaint()
+                                    onPaint: {
+                                        const ctx = getContext("2d")
+                                        ctx.reset()
+                                        ctx.strokeStyle = "#ffffff"
+                                        ctx.lineWidth = 1.9
+                                        ctx.lineCap = "round"
+                                        ctx.lineJoin = "round"
+                                        ctx.beginPath()
+                                        ctx.moveTo(4, 8.2)
+                                        ctx.lineTo(6.8, 11)
+                                        ctx.lineTo(12.2, 5.2)
+                                        ctx.stroke()
+                                    }
+                                }
+                                MouseArea {
+                                    anchors.fill: parent
+                                    anchors.margins: -8
+                                    cursorShape: Qt.PointingHandCursor
+                                    onClicked: liveData.toggleCurve(row.pointKey)
+                                }
+                            }
+
+                            Text {
+                                Layout.fillWidth: true; Layout.preferredWidth: 100
+                                text: row.rowName; textFormat: Text.PlainText
+                                color: skin.text; font.pixelSize: 13
+                                font.weight: row.plotted ? Font.DemiBold : Font.Normal
+                                elide: Text.ElideRight
+                            }
+
+                            Text {
+                                Layout.preferredWidth: page.cols[1].width
+                                text: row.pointAddress
+                                color: skin.muted; font.pixelSize: 12; font.family: "Consolas"
+                                ToolTip.visible: over.hovered && row.decimalAddress.length > 0
+                                ToolTip.delay: 500
+                                ToolTip.text: "十进制地址: " + row.decimalAddress
+                            }
+
+                            Item {
+                                Layout.preferredWidth: page.cols[2].width
+                                Layout.preferredHeight: 22
+                                Rectangle {
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    height: 20; radius: 5
+                                    width: Math.min(parent.width, typeLabel.implicitWidth + 10)
+                                    color: skin.inset
+                                    border.color: skin.strokeSubtle
+                                    Text {
+                                        id: typeLabel
+                                        anchors.centerIn: parent
+                                        width: parent.width - 6
+                                        horizontalAlignment: Text.AlignHCenter
+                                        text: row.dataType
+                                        color: skin.muted; font.pixelSize: 11; font.family: "Consolas"
+                                        elide: Text.ElideRight
+                                    }
+                                }
+                            }
+
+                            Text {
+                                id: rawVal
+                                Layout.preferredWidth: page.cols[3].width
+                                text: row.rawText; textFormat: Text.PlainText
+                                color: row.alarmed ? skin.bad : row.flash ? skin.accent : skin.textSecondary
+                                font.pixelSize: 13; font.family: "Consolas"
+                                horizontalAlignment: Text.AlignRight; elide: Text.ElideRight
+                            }
+
+                            Text {
+                                id: physVal
+                                Layout.preferredWidth: page.cols[4].width
+                                text: row.displayText; textFormat: Text.PlainText
+                                color: row.alarmed ? skin.bad : row.flash ? skin.accent : skin.text
+                                font.pixelSize: 13; font.family: "Consolas"; font.weight: Font.DemiBold
+                                horizontalAlignment: Text.AlignRight; elide: Text.ElideRight
+                            }
+
+                            Item {
+                                Layout.preferredWidth: page.cols[5].width
+                                Layout.preferredHeight: 22
+                                Rectangle {
+                                    visible: row.alarmed
+                                    x: 14
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    height: 20; radius: 10
+                                    width: Math.min(parent.width - 14, alarmPillText.implicitWidth + 12)
+                                    color: skin.badSoft
+                                    border.color: skin.badStroke
+                                    Text {
+                                        id: alarmPillText
+                                        anchors.centerIn: parent
+                                        width: parent.width - 8
+                                        text: row.alarmLabel; textFormat: Text.PlainText
+                                        color: skin.bad; font.pixelSize: 11; font.weight: Font.DemiBold
+                                        horizontalAlignment: Text.AlignHCenter
+                                        elide: Text.ElideRight
+                                    }
+                                }
+                            }
+
+                            Item {
+                                Layout.preferredWidth: page.cols[6].width
+                                Layout.preferredHeight: 26
+                                ActionButton {
+                                    visible: row.canWrite
+                                    anchors.centerIn: parent
+                                    text: "写入"
+                                    compact: true
+                                    implicitHeight: 24
+                                    horizontalPadding: 10
+                                    onClicked: liveData.writePoint(row.pointKey)
+                                }
+                                Text {
+                                    visible: !row.canWrite
+                                    anchors.centerIn: parent
+                                    text: "—"
+                                    color: skin.muted; font.pixelSize: 12
+                                }
+                            }
+                        }
+
+                        HoverHandler { id: over; cursorShape: row.kindHeader ? Qt.PointingHandCursor : Qt.ArrowCursor }
+                        TapHandler {
+                            acceptedButtons: Qt.LeftButton
+                            onTapped: {
+                                if (row.kindHeader) liveData.fold(row.groupIndex)
+                                else liveData.toggleCurve(row.pointKey)
+                            }
+                        }
+                        TapHandler {
+                            acceptedButtons: Qt.RightButton
+                            onTapped: (point) => {
+                                if (row.kindHeader) return
+                                page.menuKey = row.pointKey
+                                page.menuWritable = row.canWrite
+                                page.menuPlotted = row.plotted
+                                rowMenu.popup(row.mapToItem(page, point.position.x, point.position.y))
+                            }
+                        }
+                    }
+                }
+
+                // Subtle table card footer hint
+                Rectangle {
+                    visible: page.height >= 204
+                    Layout.fillWidth: true
+                    implicitHeight: 26
+                    color: skin.inset
+                    Rectangle {
+                        anchors { left: parent.left; right: parent.right; top: parent.top }
+                        height: 1; color: skin.strokeSubtle
+                    }
+                    RowLayout {
+                        anchors.fill: parent
+                        anchors.leftMargin: 14; anchors.rightMargin: 14
+                        Text {
+                            text: liveData.plotVisible ? "单击点位行勾选/取消实时曲线 · 右键复制读数或写入数值"
+                                                      : "曲线已隐藏 · 在「视图」中勾选「实时曲线」可恢复"
+                            color: skin.muted; font.pixelSize: 11
+                            elide: Text.ElideRight; Layout.fillWidth: true
+                        }
+                        Text {
+                            text: "已选 " + liveData.traceCount + " 条"
+                            color: liveData.traceCount > 0 ? skin.accent : skin.muted
+                            font.pixelSize: 11; font.family: "Consolas"; font.weight: Font.Medium
+                        }
+                    }
+                }
+            }
+
+            // Empty filter state
+            ColumnLayout {
+                visible: list.count === 0
+                anchors.centerIn: parent
+                spacing: 6
+                Text {
+                    Layout.alignment: Qt.AlignHCenter
+                    text: liveData.onlyAlarms ? "当前没有告警点位" : liveData.filterText ? "没有匹配的点位" : "还没有配置点位"
+                    color: skin.text; font.pixelSize: 14; font.weight: Font.Medium
+                }
+                Text {
+                    Layout.alignment: Qt.AlignHCenter
+                    text: liveData.onlyAlarms ? "系统运行正常，可取消「仅告警」查看全部点位。" : "请检查搜索词或在设备配置中添加点位。"
+                    color: skin.muted; font.pixelSize: 12
+                }
+            }
+        }
+
+    }
+
+    Menu {
+        id: rowMenu
+        padding: 5
+        palette.windowText: skin.text
+        palette.light: skin.hover
+        palette.midlight: skin.accentSoft
+        background: Rectangle {
+            // The Basic menu gets its minimum width from the background.
+            implicitWidth: 200
+            z: -1
+            color: skin.dark ? "#25262b" : "#ffffff"
+            border.color: skin.stroke
+            radius: 10
+        }
+        MenuItem {
+            objectName: "liveMenuCurve"
+            text: page.menuPlotted ? "移出实时曲线" : "加入实时曲线"
+            onTriggered: liveData.toggleCurve(page.menuKey)
+        }
+        MenuItem {
+            text: "复制当前读数"
+            onTriggered: liveData.copyPoint(page.menuKey)
+        }
+        MenuItem {
+            objectName: "liveMenuWrite"
+            visible: page.menuWritable
+            height: visible ? implicitHeight : 0
+            text: "写入数值…"
+            onTriggered: liveData.writePoint(page.menuKey)
+        }
+        MenuItem {
+            objectName: "liveMenuEdit"
+            text: "管理分组和点位…"
+            onTriggered: station.managePoints(page.menuKey)
+        }
+    }
+}

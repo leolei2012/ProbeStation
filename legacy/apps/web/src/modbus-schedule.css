@@ -1,0 +1,43 @@
+.modbus-sched-wrap {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+}
+
+.modbus-sched-wrap .net-card-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px 20px;
+}
+
+.modbus-sched-wrap h4 {
+  margin: 0;
+  color: var(--text-1);
+  font-size: 14px;
+}
+
+.modbus-sched-wrap .kv strong {
+  color: var(--text-1);
+  font-variant-numeric: tabular-nums;
+}
+
+.modbus-sched-wrap .sched-stats {
+  min-width: 550px;
+  font-variant-numeric: tabular-nums;
+}
+
+.modbus-sched-wrap .sched-stats :is(th, td):not(:first-child) {
+  text-align: right;
+  white-space: nowrap;
+}
+
+@media (max-width: 650px) {
+  .modbus-sched-wrap .net-form-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

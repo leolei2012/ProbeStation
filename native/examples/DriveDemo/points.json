@@ -1,0 +1,61 @@
+{
+  "format": "probestation-points",
+  "version": 1,
+  "projectId": "c326401e-346c-4d1d-b4bb-00b3fa25104d",
+  "groups": [
+    {
+      "name": "运行状态",
+      "unit": 1,
+      "fc": 3,
+      "start": 12288,
+      "count": 4,
+      "enabled": true,
+      "points": [
+        {
+          "key": "63141950-37a9-4fae-aa4e-153932ee9716",
+          "name": "实际频率",
+          "address": 12288,
+          "type": "uint16",
+          "unit": "Hz",
+          "factor": 0.1,
+          "offset": 0,
+          "decimals": 1
+        },
+        {
+          "key": "5324c699-68b7-4685-b47a-23b9fb61f1b3",
+          "name": "电机转速",
+          "address": 12289,
+          "type": "uint16",
+          "unit": "rpm",
+          "factor": 1,
+          "offset": 0,
+          "decimals": -1
+        },
+        {
+          "key": "56b1c953-cc40-4b46-a09c-633a45331332",
+          "name": "母线电压",
+          "address": 12290,
+          "type": "uint16",
+          "unit": "V",
+          "factor": 0.1,
+          "offset": 0,
+          "decimals": 1
+        },
+        {
+          "key": "f1f23238-8962-4a58-ab7a-0662be14db05",
+          "name": "运行状态",
+          "address": 12291,
+          "type": "uint16",
+          "unit": "",
+          "factor": 1,
+          "offset": 0,
+          "decimals": -1,
+          "labels": {
+            "0": "停止",
+            "1": "运行"
+          }
+        }
+      ]
+    }
+  ]
+}

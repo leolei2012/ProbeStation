@@ -1,0 +1,64 @@
+{
+  "format": "probestation-board-1",
+  "name": "模拟采集",
+  "tiles": [
+    {
+      "kind": "qml",
+      "widget": "数字读数.qml",
+      "key": "9f6fd994-c95c-4153-b658-87033186a16b",
+      "title": "实际频率",
+      "minimum": 0,
+      "maximum": 100,
+      "color": "blue",
+      "raw": false,
+      "span": 1
+    },
+    {
+      "kind": "qml",
+      "widget": "圆弧仪表.qml",
+      "key": "a9071a81-331d-442e-b491-53dcca391f17",
+      "title": "电机转速",
+      "minimum": 0,
+      "maximum": 3000,
+      "color": "green",
+      "raw": false,
+      "span": 1
+    },
+    {
+      "kind": "qml",
+      "widget": "液位柱.qml",
+      "key": "37c4fdfa-14dd-4baa-9562-0f846e918ed0",
+      "title": "母线电压",
+      "minimum": 0,
+      "maximum": 500,
+      "color": "orange",
+      "raw": false,
+      "span": 1
+    },
+    {
+      "kind": "qml",
+      "widget": "状态灯.qml",
+      "key": "ef805429-37b5-41e0-a784-aaf93db7a4b8",
+      "title": "运行状态",
+      "minimum": 0,
+      "maximum": 1,
+      "color": "green",
+      "raw": false,
+      "span": 1
+    },
+    {
+      "kind": "trend",
+      "key": "9f6fd994-c95c-4153-b658-87033186a16b",
+      "title": "实际频率趋势",
+      "color": "blue",
+      "span": 2
+    },
+    {
+      "kind": "trend",
+      "key": "a9071a81-331d-442e-b491-53dcca391f17",
+      "title": "电机转速趋势",
+      "color": "green",
+      "span": 2
+    }
+  ]
+}
