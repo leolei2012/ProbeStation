@@ -92,25 +92,32 @@ ComboBox {
     }
 
     delegate: ItemDelegate {
+        id: choiceItem
         required property int index
         readonly property bool selected: box.currentIndex === index
         width: ListView.view.width
         implicitHeight: 32
         highlighted: box.highlightedIndex === index
-        leftPadding: 10
+        leftPadding: 12
         rightPadding: 10
         contentItem: Text {
-            text: box.textAt(index)
+            text: box.textAt(choiceItem.index)
             textFormat: Text.PlainText
             elide: Text.ElideRight
             verticalAlignment: Text.AlignVCenter
-            color: selected ? skin.accent : skin.text
+            color: choiceItem.selected ? skin.accent : skin.text
             font.pixelSize: 13
-            font.weight: selected ? Font.DemiBold : Font.Normal
+            font.weight: choiceItem.selected ? Font.DemiBold : Font.Normal
         }
         background: Rectangle {
-            color: selected ? skin.accentSoft : (parent.highlighted || parent.hovered ? skin.hover : "transparent")
+            color: choiceItem.selected ? skin.accentSoft : (choiceItem.highlighted || choiceItem.hovered ? skin.hover : "transparent")
             radius: 6
+            Rectangle {
+                visible: choiceItem.selected
+                x: 3; anchors.verticalCenter: parent.verticalCenter
+                width: 3; height: 14; radius: 1.5
+                color: skin.accent
+            }
         }
     }
 

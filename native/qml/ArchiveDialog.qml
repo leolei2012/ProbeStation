@@ -78,11 +78,11 @@ Popup {
                 color: notes.activeFocus ? skin.surface : skin.inset
                 border.color: notes.activeFocus ? skin.accent : skin.stroke
                 radius: 8
-                Behavior on border.color { ColorAnimation { duration: 100 } }
                 ScrollView {
                     anchors.fill: parent
                     anchors.margins: 6
                     clip: true
+                    ScrollBar.vertical: SlimScrollBar {}
                     TextArea {
                         id: notes
                         font.pixelSize: 13

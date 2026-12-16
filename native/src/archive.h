@@ -24,14 +24,21 @@ class Archive final : public QObject {
     Q_PROPERTY(bool querying READ querying NOTIFY previewChanged)
     Q_PROPERTY(bool hasData READ hasData NOTIFY previewChanged)
     Q_PROPERTY(QVariantList records READ records NOTIFY recordsChanged)
-    Q_PROPERTY(int selectedRecord READ selectedRecord NOTIFY recordsChanged)
-    Q_PROPERTY(QStringList comparisons READ comparisons NOTIFY recordsChanged)
-    Q_PROPERTY(int comparison READ comparison NOTIFY recordsChanged)
+    Q_PROPERTY(int selectedRecord READ selectedRecord NOTIFY comparisonSelectionChanged)
+    Q_PROPERTY(QVariantList comparedRecords READ comparedRecords NOTIFY comparisonSelectionChanged)
+    Q_PROPERTY(bool comparisonVisible READ comparisonVisible WRITE setComparisonVisible NOTIFY comparisonVisibleChanged)
+    Q_PROPERTY(QVariantList comparisonPoints READ comparisonPoints NOTIFY comparisonFieldsChanged)
+    Q_PROPERTY(QVariantList selectedComparisonFields READ selectedComparisonFields NOTIFY signalsChanged)
+    Q_PROPERTY(QVariantList comparisonPlots READ comparisonPlots NOTIFY plotsChanged)
+    Q_PROPERTY(int comparisonCurveCount READ comparisonCurveCount NOTIFY plotsChanged)
+    Q_PROPERTY(bool manualPair READ manualPair NOTIFY signalsChanged)
+    Q_PROPERTY(int timeAlignment READ timeAlignment WRITE setTimeAlignment NOTIFY alignmentChanged)
+    Q_PROPERTY(QVariantList offsets READ offsets NOTIFY alignmentChanged)
     Q_PROPERTY(QStringList primaryFields READ primaryFields NOTIFY signalsChanged)
     Q_PROPERTY(QStringList secondaryFields READ secondaryFields NOTIFY signalsChanged)
     Q_PROPERTY(int primaryIndex READ primaryIndex NOTIFY signalsChanged)
     Q_PROPERTY(int secondaryIndex READ secondaryIndex NOTIFY signalsChanged)
-    Q_PROPERTY(QString comparisonStatus READ comparisonStatus NOTIFY signalsChanged)
+    Q_PROPERTY(QString comparisonStatus READ comparisonStatus NOTIFY plotsChanged)
     Q_PROPERTY(QVariantMap stats READ stats NOTIFY statsChanged)
 
   public:
@@ -57,11 +64,19 @@ class Archive final : public QObject {
     bool querying() const { return loading; }
     bool hasData() const;
     int historyCurveCount() const { return historyLines.size(); }
-    int comparisonCurveCount() const { return comparisonLines.size(); }
+    int comparisonCurveCount() const { return lineCount; }
     QVariantList records() const { return entries; }
     int selectedRecord() const { return primary; }
-    QStringList comparisons() const { return options; }
-    int comparison() const { return secondary + 1; }
+    QVariantList comparedRecords() const;
+    bool comparisonVisible() const { return experimentView["visible"].toBool(true); }
+    void setComparisonVisible(bool visible);
+    QVariantList comparisonPoints() const { return pointChoices; }
+    QVariantList selectedComparisonFields() const;
+    QVariantList comparisonPlots() const { return cards; }
+    bool manualPair() const { return paired; }
+    int timeAlignment() const;
+    void setTimeAlignment(int mode);
+    QVariantList offsets() const;
     QStringList primaryFields() const;
     QStringList secondaryFields() const;
     int primaryIndex() const { return firstChoice; }
@@ -72,7 +87,11 @@ class Archive final : public QObject {
     void resetHistoryZoom();
     void resetComparisonZoom();
     Q_INVOKABLE void attachHistory(QObject *plot);
-    Q_INVOKABLE void attachComparison(QObject *plot);
+    Q_INVOKABLE void attachComparison(QObject *plot, int index);
+    Q_INVOKABLE QColor comparisonColor(int index) const;
+    Q_INVOKABLE void setOffset(int order, double milliseconds);
+    Q_INVOKABLE void resetOffsets();
+    Q_INVOKABLE bool setZeroAt(int order, double x);
     Q_INVOKABLE void openHistory();
     Q_INVOKABLE void recent(int duration);
     Q_INVOKABLE void editRange(const QString &begin, const QString &until);
@@ -88,7 +107,10 @@ class Archive final : public QObject {
                                     bool locked);
     Q_INVOKABLE void loadExperiments();
     Q_INVOKABLE void selectRecord(int index);
-    Q_INVOKABLE void compareWith(int index);
+    Q_INVOKABLE void toggleComparison(int index);
+    Q_INVOKABLE void clearComparisons();
+    Q_INVOKABLE void setComparisonFields(const QVariantList &indices);
+    Q_INVOKABLE void setManualPair(bool enabled);
     Q_INVOKABLE void selectSignal(bool other, int index);
     Q_INVOKABLE void exportExperiment();
     Q_INVOKABLE void removeExperiment();
@@ -104,17 +126,28 @@ class Archive final : public QObject {
     void plotVisibleChanged();
     void currentSampleChanged();
     void recordsChanged();
+    void comparisonSelectionChanged();
+    void comparisonFieldsChanged();
+    void comparisonVisibleChanged();
+    void alignmentChanged();
     void signalsChanged();
+    void plotsChanged();
     void experimentSaved();
     void statsChanged();
 
   private:
-    using Fields = QList<QPair<QString, QString>>;
+    using Fields = QList<SampleGrid::Column>;
+    struct ComparisonGraph {
+        SampleGrid::Column field;
+        QMap<int, Trace> lines; // experiment order -> original UTC samples
+        QPointer<Plot> plot;
+    };
     Window *w;
-    QPointer<Plot> chart, comparisonChart;
+    QPointer<Plot> chart;
     HistoryTable *model;
     SampleSelection *selection;
     QString start, end, message;
+    qint64 startMs = -1, endMs = -1;
     QStringList selectedKeys;
     QJsonObject columnWidths, experimentView;
     void saveHistoryView();
@@ -124,13 +157,19 @@ class Archive final : public QObject {
     QList<SampleGrid::Column> available;
     QHash<QString, int> fieldIndices;
     int fieldIndex(const QString &key) const;
-    QList<Trace> historyLines, comparisonLines;
+    QList<Trace> historyLines;
+    QList<ComparisonGraph> graphs;
+    QVariantList cards, pointChoices;
+    int lineCount = 0;
     int queryVersion = 0, chartVersion = 0, recordVersion = 0, fieldsVersion = 0, comparisonVersion = 0;
     QList<Experiment> list;
     QVariantList entries;
-    QStringList options;
-    int primary = -1, secondary = -1;
-    Fields first, second;
+    int primary = -1;
+    QList<int> members;
+    QList<Fields> recordFields;
+    Fields combined, second;
+    QStringList pointIds;
+    bool paired = false;
     QString comparisonMessage;
     int firstChoice = -1, secondChoice = -1;
     QVariantMap storage;
@@ -141,6 +180,11 @@ class Archive final : public QObject {
     void loadFields();
     void plotComparison();
     void updateHistory(QList<Trace> lines);
-    void updateComparison(QList<Trace> lines);
+    void clearGraphs(const QString &status);
+    void drawComparison(ComparisonGraph &graph);
+    void refreshAlignment();
+    qint64 offset(int order) const;
+    void rebuildPair(const QString &reference);
+    void changeMembers(QList<int> selection);
 };
 } // namespace ps

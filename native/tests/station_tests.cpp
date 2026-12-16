@@ -275,7 +275,9 @@ class StationTests : public QObject {
             QVERIFY(f.open(QIODevice::ReadOnly));
             auto text = f.readAll();
             QCOMPARE(text.count('\n'), 5001);
-            QVERIFY(text.contains("1970-01-01 08:00:10.000"));
+            QVERIFY(text.contains(clockText(10000, true).toUtf8()));
+            QVERIFY(text.contains("local_time,device"));
+            QVERIFY(text.contains("timestamp_ms"));
             h.save({"", "低频启动", "首轮测试", {1, 10000, 10010}, true});
             QVERIFY_EXCEPTION_THROWN(h.clean(r, coverage), std::runtime_error);
             QCOMPARE(h.stats(r).protectedRows, 10);
@@ -372,7 +374,9 @@ class StationTests : public QObject {
         QVERIFY(!debugReply["isError"].toBool(true));
         const auto snapshot = QJsonDocument::fromJson(debugReply["content"][0]["text"].toString().toUtf8()).object();
         QVERIFY(snapshot["events"].toArray().size() <= 2);
-        QVERIFY(snapshot["footer"]["sample"]["text"].toString().contains("采样"));
+        QVERIFY(!snapshot["footer"].toObject().contains("sample"));
+        QVERIFY(!snapshot["footer"]["storage"]["visible"].toBool(true));
+        QVERIFY(snapshot["storage"]["lastSampleMs"].isDouble());
         QCOMPARE(snapshot["storage"]["inFlight"].toInt(), 0);
         QVERIFY(!snapshot["build"].toString().isEmpty());
         rpc["params"] = QJsonObject{{"name", "write_register"}};
@@ -968,35 +972,88 @@ class StationTests : public QObject {
                     return b;
             return nullptr;
         };
-        QTRY_VERIFY(part("历史已保存"));
-        auto saved = part("历史已保存");
-        auto sample = part("采样");
-        auto link = part("模拟运行");
-        auto alarms = part("告警");
-        QVERIFY(saved && sample && link && alarms);
-        QTest::qWait(80);
-        const QString first = saved->text();
-        QSet<QString> labels;
+        auto *link = part("模拟运行");
+        auto *context = part("实时观测");
+        QVERIFY(link && context && part("告警"));
+        QVERIFY(!part("采样") && !part("历史已保存") && !part("存储已就绪"));
+        QCOMPARE(context->contextMenuPolicy(), Qt::ActionsContextMenu);
+        QCOMPARE(context->actions().size(), 2);
+        QCOMPARE(context->actions().first()->text(), "历史数据");
+        QCOMPARE(context->actions().last()->text(), "数据管理");
+        Operations op(&w);
+        auto snapshot = [&] {
+            QJsonObject state;
+            op.call("get_debug_snapshot", {{"limit", 1}}, [&](QJsonValue result, QString) {
+                state = result.toObject();
+            });
+            return state;
+        };
+        // Verify real writes are still completing while the normal footer stays quiet.
+        QTRY_VERIFY(snapshot().value("storage")["lastSavedSampleMs"].toInteger() > 0);
+        const auto first = snapshot().value("storage")["lastSavedSampleMs"].toInteger();
         QSet<int> positions;
+        QSet<QString> labels;
         auto capture = [&] {
-            labels.insert(saved->text());
             positions.insert(link->x());
+            for (auto *b : parts)
+                if (b->isVisible())
+                    labels.insert(b->text());
         };
         capture();
         QTimer observe;
         connect(&observe, &QTimer::timeout, &w, capture);
-        observe.start(2);
-        QTest::qWait(2300);
+        observe.start(10);
+        QTRY_VERIFY(snapshot().value("storage")["lastSavedSampleMs"].toInteger() > first);
         observe.stop();
-        QVERIFY(saved->text() != first);
-        QVERIFY2(positions.size() == 1, qPrintable(QString("link X positions: %1").arg(positions.size())));
+        const auto state = snapshot();
+        QVERIFY(state["storage"]["lastSampleMs"].toInteger() >= state["storage"]["lastSavedSampleMs"].toInteger());
+        QVERIFY(!state["footer"]["storage"]["visible"].toBool(true));
+        QCOMPARE(positions.size(), 1);
         for (const auto &text : labels)
-            QVERIFY2(text.startsWith("历史已保存"), qPrintable(text));
-        for (auto b : parts)
-            QVERIFY(w.statusBar()->rect().contains(b->geometry()));
+            QVERIFY2(!text.startsWith("采样") && !text.startsWith("历史已保存"), qPrintable(text));
+        for (auto *b : parts)
+            if (b->isVisible())
+                QVERIFY(w.statusBar()->rect().contains(b->geometry()));
         if (qEnvironmentVariableIsSet("PS_SCREENSHOTS"))
             QVERIFY(w.statusBar()->grab().save("footer.png"));
         QVERIFY(w.close());
+    }
+
+    void footerWriteError() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        Window w(dir.path());
+        QString error;
+        QVERIFY2(w.initialize(error), qPrintable(error));
+        // The database is opened lazily. A directory at its path makes this test's write fail.
+        QVERIFY(QDir().mkdir(dir.filePath("history.duckdb")));
+        w.show();
+        QTimer dismiss;
+        connect(&dismiss, &QTimer::timeout, &w, [&] {
+            if (auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget()))
+                box->accept();
+        });
+        dismiss.start(20);
+        w.action("demo");
+        auto *footer = w.statusBar();
+        auto failed = [&]() -> QToolButton * {
+            for (auto *item : footer->findChildren<QToolButton *>("footerItem"))
+                if (item->isVisible() && item->text().contains("条待核对"))
+                    return item;
+            return nullptr;
+        };
+        QTRY_VERIFY(failed());
+        QVERIFY(failed()->text().contains("历史写入失败"));
+        QVERIFY(failed()->toolTip().contains("history.duckdb"));
+        QVERIFY(!w.running() && w.hasFailure());
+        QStringList labels;
+        for (auto *item : footer->findChildren<QToolButton *>("footerItem"))
+            if (item->isVisible())
+                labels << item->text();
+        QCOMPARE(labels.filter("历史写入失败").size(), 1);
+        QCOMPARE(labels.filter("采集已停止").size(), 1);
+        if (qEnvironmentVariableIsSet("PS_SCREENSHOTS"))
+            QVERIFY(footer->grab().save("footer-error.png"));
     }
 
     void manyCurves() {
@@ -1128,6 +1185,10 @@ class StationTests : public QObject {
             QCOMPARE(enlarge->accessibleName(), "最大化");
             auto footer = w.findChildren<QToolButton *>("footerItem");
             QCOMPARE(footer.size(), 6);
+            // The dedicated Modbus indicator is hidden until a master starts.
+            QCOMPARE(std::count_if(footer.cbegin(), footer.cend(),
+                                   [](auto *b) { return b->isHidden() && b->toolTip().contains("Modbus"); }),
+                     1);
             QCOMPARE(w.statusBar()->height(), 32);
             auto surface = w.findChild<QQuickWidget *>("workbench");
             auto archive = w.findChild<Archive *>();
@@ -1332,7 +1393,8 @@ class StationTests : public QObject {
                 screenshot("tabs-light");
                 QVERIFY(context->isVisible() && context->width() >= 160);
                 for (auto part : footer)
-                    QVERIFY(w.statusBar()->rect().contains(part->geometry()));
+                    if (part->isVisible())
+                        QVERIFY(w.statusBar()->rect().contains(part->geometry()));
                 w.action("theme");
                 w.resize(size);
                 QTest::qWait(200);
@@ -1359,7 +1421,7 @@ class StationTests : public QObject {
             QVERIFY(item("historyEmpty") && item("historyEmpty")->isVisible());
             QTRY_VERIFY(item("historyPointHeader") && item("historyTimeHeader"));
             QVERIFY(label("模拟运行"));
-            QVERIFY(label("采样"));
+            QVERIFY(!label("采样"));
             QVERIFY(label("MCP"));
             QTRY_VERIFY(item("overlay") && item("overlay")->isEnabled());
             auto tapQuick = [&](QQuickItem *target) {
@@ -1493,8 +1555,8 @@ class StationTests : public QObject {
             QTest::qWait(200);
             screenshot("experiments");
 
-            QTRY_VERIFY(label("历史已保存"));
-            label("历史已保存")->click();
+            QVERIFY(!label("历史已保存"));
+            context->actions().last()->trigger();
             QTRY_COMPARE(w.pageIndex(), 4);
             QTRY_VERIFY(item("storagePage"));
             QTRY_VERIFY(!archive->stats().isEmpty());
@@ -1513,7 +1575,7 @@ class StationTests : public QObject {
             QVERIFY(label("告警"));
             label("告警")->click();
             QCOMPARE(w.pageIndex(), 0);
-            label("采样")->click();
+            context->actions().first()->trigger();
             QCOMPARE(w.pageIndex(), 2);
             label("模拟运行")->click();
             QTRY_VERIFY(commands->isVisible());

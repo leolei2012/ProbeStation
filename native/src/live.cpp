@@ -16,6 +16,12 @@ QString foldKey(const Group &group) {
         return group.points.first().key;
     return QString("empty:%1/%2/%3/%4").arg(group.unit).arg(group.fc).arg(group.start).arg(group.name);
 }
+QString groupDetail(const Group &group, int unit, qsizetype matches) {
+    auto count = QString::number(group.points.size());
+    if (matches != group.points.size())
+        count.prepend(QString::number(matches) + '/');
+    return QString("FC%1   ·   站 %2   ·   %3 个点位").arg(group.fc).arg(unit).arg(count);
+}
 } // namespace
 
 Live::Live(Window *window) : QAbstractListModel(window), w(window) {
@@ -66,7 +72,9 @@ QVariant Live::data(const QModelIndex &index, int role) const {
     case RowName:
         return header ? g.name : g.points.at(row.point).name;
     case GroupDetail:
-        return header ? s.detail : QString();
+        if (!header)
+            return QString();
+        return s.matches.size() == g.points.size() ? s.detail : groupDetail(g, profile.unit(g), s.matches.size());
     case LastSample:
         return header && s.last ? clockText(s.last) : QString("—");
     case Folded:
@@ -127,6 +135,7 @@ void Live::selectDevice() {
         seconds = defaultWindowSeconds;
     filter = view["filter"].toString();
     alarmsOnly = view["onlyAlarms"].toBool();
+    selectedOnly = view["onlySelected"].toBool();
     QSettings settings(w->root + "/layout.ini", QSettings::IniFormat);
     raw = view["raw"].toBool(settings.value("live/raw", false).toBool());
     const auto path = liveKey(profile.id, "curves");
@@ -136,8 +145,7 @@ void Live::selectDevice() {
     for (int i = 0; i < profile.groups.size(); ++i) {
         const auto &g = profile.groups.at(i);
         Section s;
-        s.detail =
-            QString("FC%1   ·   站 %2   ·   %3 个点位").arg(g.fc).arg(profile.unit(g)).arg(g.points.size());
+        s.detail = groupDetail(g, profile.unit(g), g.points.size());
         s.values.resize(g.points.size());
         sections << std::move(s);
         for (int j = 0; j < g.points.size(); ++j) {
@@ -183,6 +191,9 @@ void Live::selectDevice() {
 void Live::rebuildRows() {
     visibleRows.clear();
     const auto needle = filter.trimmed();
+    QSet<QString> selected;
+    if (selectedOnly)
+        selected = QSet<QString>(curves.cbegin(), curves.cend());
     for (int i = 0; i < profile.groups.size(); ++i) {
         const auto &g = profile.groups.at(i);
         auto &s = sections[i];
@@ -195,13 +206,15 @@ void Live::rebuildRows() {
             if (alarmsOnly && s.values.at(j).warning.isEmpty())
                 continue;
             const auto &p = g.points.at(j);
+            if (selectedOnly && !selected.contains(p.key))
+                continue;
             if (!matchGroup && !p.name.contains(needle, Qt::CaseInsensitive) &&
                 !hex(p.address).contains(needle, Qt::CaseInsensitive) &&
                 !QString::number(p.address).contains(needle))
                 continue;
             s.matches << j;
         }
-        if (s.matches.isEmpty() && !(matchGroup && g.points.isEmpty() && !alarmsOnly))
+        if (s.matches.isEmpty() && !(matchGroup && g.points.isEmpty() && !alarmsOnly && !selectedOnly))
             continue;
         visibleRows << Row{i, -1};
         if (!folded.contains(i))
@@ -210,40 +223,41 @@ void Live::rebuildRows() {
     }
 }
 
+void Live::resetRows() {
+    beginResetModel();
+    rebuildRows();
+    endResetModel();
+    emit foldChanged();
+}
+void Live::applyFilters() {
+    folded.clear();
+    resetRows();
+    saveView();
+    emit filterChanged();
+}
 void Live::setFilterText(QString text) {
     if (filter == text)
         return;
-    beginResetModel();
     filter = std::move(text);
-    folded.clear();
-    rebuildRows();
-    endResetModel();
-    saveView();
-    emit filterChanged();
-    emit foldChanged();
+    applyFilters();
 }
 void Live::setOnlyAlarms(bool on) {
     if (on == alarmsOnly)
         return;
-    beginResetModel();
     alarmsOnly = on;
-    folded.clear();
-    rebuildRows();
-    endResetModel();
-    saveView();
-    emit filterChanged();
-    emit foldChanged();
+    applyFilters();
+}
+void Live::setOnlySelected(bool on) {
+    if (on == selectedOnly)
+        return;
+    selectedOnly = on;
+    applyFilters();
 }
 void Live::showAlarms() {
-    beginResetModel();
     filter.clear();
+    selectedOnly = false;
     alarmsOnly = !alerts.isEmpty();
-    folded.clear();
-    rebuildRows();
-    endResetModel();
-    saveView();
-    emit filterChanged();
-    emit foldChanged();
+    applyFilters();
 }
 bool Live::allFolded() const {
     return !visibleRows.isEmpty() && std::all_of(visibleRows.cbegin(), visibleRows.cend(), [this](Row r) {
@@ -282,15 +296,12 @@ void Live::fold(int group) {
     emit foldChanged();
 }
 void Live::foldAll(bool closed) {
-    beginResetModel();
     folded.clear();
     if (closed)
         for (int i = 0; i < sections.size(); ++i)
             folded.insert(i);
-    rebuildRows();
-    endResetModel();
+    resetRows();
     saveView();
-    emit foldChanged();
 }
 void Live::pauseGroup(int group, bool paused) {
     auto channel = w->connections.value(profile.id);
@@ -313,7 +324,6 @@ void Live::refresh() {
 }
 void Live::updateReadings(bool reset) {
     const auto channel = w->connections.value(profile.id);
-    const bool live = channel && !w->failed.contains(profile.id);
     const auto current = w->latest.value(profile.id);
     const qint64 now = clock.elapsed();
     qint64 next = 0;
@@ -324,7 +334,7 @@ void Live::updateReadings(bool reset) {
         auto &s = sections[i];
         const bool pausable = channel && !profile.slave && g.enabled;
         const bool paused = pausable && channel->paused(i);
-        const bool fresh = live && g.enabled && !paused;
+        const bool fresh = channel && g.enabled && channel->groupFresh(i);
         const bool writable = channel && !profile.archived && profile.transport != "demo" && g.enabled &&
                               !paused && (profile.slave || g.fc == 1 || g.fc == 3);
         stateChanged |=
@@ -376,10 +386,7 @@ void Live::updateReadings(bool reset) {
         flashTimer.stop();
     if (!reset) {
         if (alarmsOnly && membership) {
-            beginResetModel();
-            rebuildRows();
-            endResetModel();
-            emit foldChanged();
+            resetRows();
         } else {
             QList<int> roles;
             if (timesChanged)
@@ -460,6 +467,7 @@ QJsonObject Live::viewState() const {
             {"plotVisible", showPlot},
             {"windowSeconds", seconds},
             {"onlyAlarms", alarmsOnly},
+            {"onlySelected", selectedOnly},
             {"folded", collapsed},
             {"filter", filter}};
 }
@@ -469,7 +477,10 @@ void Live::saveView() {
 }
 void Live::saveCurves() {
     saveView();
-    changed({CurveIndex});
+    if (selectedOnly)
+        resetRows();
+    else
+        changed({CurveIndex});
     emit curvesChanged();
     updatePlot(true);
 }
@@ -503,11 +514,15 @@ void Live::updatePlot(bool reset) {
     plot->setLines(std::move(lines), false, true, span);
 }
 
-void Live::copyPoint(QString key) {
+void Live::copyPoint(QString key, bool nameOnly) {
     const auto it = byKey.constFind(key);
     if (it == byKey.cend())
         return;
     const auto &p = profile.groups.at(it->group).points.at(it->point);
+    if (nameOnly) {
+        QApplication::clipboard()->setText(p.name);
+        return;
+    }
     const auto &v = sections.at(it->group).values.at(it->point);
     QApplication::clipboard()->setText(
         QStringList{p.name, hex(p.address), p.type, v.raw, v.display, v.warning}.join('\t'));

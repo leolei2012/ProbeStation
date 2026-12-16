@@ -9,14 +9,18 @@ Item {
     property string menuKey: ""
     property bool menuWritable: false
     property bool menuPlotted: false
+    readonly property int columnGap: width < 690 ? 6 : 10
+    function columnWidth(small, medium, large) {
+        return width < 690 ? small : width < 880 ? medium : large
+    }
     readonly property var cols: [
         { label: "点位", fill: true, align: Text.AlignLeft, padLeft: 0 },
-        { label: "地址 HEX", width: page.width < 880 ? 78 : 96, align: Text.AlignLeft, padLeft: 0 },
-        { label: "类型", width: page.width < 880 ? 64 : 78, align: Text.AlignLeft, padLeft: 0 },
-        { label: "原始值", width: page.width < 880 ? 84 : 108, align: Text.AlignRight, padLeft: 0 },
-        { label: "物理值", width: page.width < 880 ? 104 : 134, align: Text.AlignRight, padLeft: 0 },
-        { label: "告警", width: page.width < 880 ? 80 : 104, align: Text.AlignLeft, padLeft: 14 },
-        { label: "操作", width: 68, align: Text.AlignHCenter, padLeft: 0 }
+        { label: "地址 HEX", width: columnWidth(60, 78, 96), align: Text.AlignLeft, padLeft: 0 },
+        { label: "类型", width: columnWidth(56, 64, 78), align: Text.AlignLeft, padLeft: 0 },
+        { label: "原始值", width: columnWidth(64, 84, 108), align: Text.AlignRight, padLeft: 0 },
+        { label: "物理值", width: columnWidth(80, 104, 134), align: Text.AlignRight, padLeft: 0 },
+        { label: "告警", width: columnWidth(60, 80, 104), align: Text.AlignLeft, padLeft: 14 },
+        { label: "操作", width: columnWidth(50, 68, 68), align: Text.AlignHCenter, padLeft: 0 }
     ]
 
     ColumnLayout {
@@ -44,6 +48,16 @@ Item {
                 danger: true
                 checked: liveData.onlyAlarms
                 onToggled: liveData.onlyAlarms = checked
+            }
+            ActionButton {
+                objectName: "onlySelected"
+                text: "仅已选"
+                checkable: true
+                checked: liveData.onlySelected
+                onToggled: liveData.onlySelected = checked
+                ToolTip.visible: hovered
+                ToolTip.delay: 500
+                ToolTip.text: "只显示已勾选实时曲线的点位"
             }
             Item { Layout.fillWidth: true }
             ActionButton {
@@ -78,8 +92,8 @@ Item {
                     color: skin.inset
                     RowLayout {
                         anchors.fill: parent
-                        anchors.leftMargin: 40; anchors.rightMargin: 16
-                        spacing: 10
+                        anchors.leftMargin: 30 + page.columnGap; anchors.rightMargin: 16
+                        spacing: page.columnGap
                         Repeater {
                             model: page.cols
                             delegate: Text {
@@ -137,6 +151,12 @@ Item {
                         readonly property bool plotted: curveIndex >= 0
                         readonly property bool alarmed: alarmLabel.length > 0
                         readonly property color traceColor: curveIndex >= 0 ? liveData.traceColor(curveIndex) : skin.accent
+                        function openPointMenu(position) {
+                            page.menuKey = pointKey
+                            page.menuWritable = canWrite
+                            page.menuPlotted = plotted
+                            rowMenu.popup(position)
+                        }
                         objectName: kindHeader ? "liveHeader" + groupIndex : "liveReading" + index
                         width: list.width
                         height: kindHeader ? 36 : 40
@@ -189,7 +209,8 @@ Item {
 
                             Rectangle {
                                 implicitWidth: 6; implicitHeight: 6; radius: 3
-                                color: row.warningCount > 0 ? skin.bad : row.paused ? skin.warn : row.fresh ? skin.good : skin.accent
+                                color: row.warningCount > 0 ? skin.bad : row.fresh ? skin.good
+                                       : row.canPause || row.paused ? skin.warn : skin.accent
                             }
 
                             Text {
@@ -235,8 +256,9 @@ Item {
                             Item { Layout.fillWidth: true }
 
                             Text {
-                                text: row.lastSample ? "更新 " + row.lastSample : ""
-                                color: skin.muted
+                                objectName: "groupSampleTime" + row.index
+                                text: row.lastSample === "—" ? "暂无采样" : (row.fresh ? "更新 " : "上次采样 ") + row.lastSample
+                                color: !row.fresh && row.canPause && !row.paused ? skin.warn : skin.muted
                                 font.pixelSize: 11
                                 font.family: "Consolas"
                             }
@@ -270,10 +292,11 @@ Item {
                             visible: !row.kindHeader
                             anchors.fill: parent
                             anchors.leftMargin: 14; anchors.rightMargin: 16
-                            spacing: 10
+                            spacing: page.columnGap
 
                             // Plot checkbox
                             Rectangle {
+                                objectName: "liveCurveCheck" + row.index
                                 Layout.preferredWidth: 16; Layout.preferredHeight: 16
                                 radius: 5
                                 color: row.plotted ? row.traceColor : skin.inset
@@ -305,12 +328,39 @@ Item {
                                 }
                             }
 
-                            Text {
+                            TextInput {
+                                id: pointName
+                                objectName: "livePointName" + row.index
                                 Layout.fillWidth: true; Layout.preferredWidth: 100
-                                text: row.rowName; textFormat: Text.PlainText
+                                readOnly: true
+                                selectByMouse: true
+                                activeFocusOnTab: false
+                                clip: true
+                                autoScroll: activeFocus
+                                text: activeFocus ? row.rowName : nameMetrics.elidedText
                                 color: skin.text; font.pixelSize: 13
                                 font.weight: row.plotted ? Font.DemiBold : Font.Normal
-                                elide: Text.ElideRight
+                                selectionColor: skin.accent
+                                selectedTextColor: skin.accentText
+                                TextMetrics {
+                                    id: nameMetrics
+                                    font: pointName.font
+                                    text: row.rowName
+                                    elide: Text.ElideRight
+                                    elideWidth: pointName.width
+                                }
+                                HoverHandler { cursorShape: Qt.IBeamCursor }
+                                // The text input receives presses before its parent row. Observe taps
+                                // here, leaving drag selection and keyboard shortcuts to TextInput.
+                                TapHandler {
+                                    acceptedButtons: Qt.LeftButton | Qt.RightButton
+                                    onTapped: (point, button) => {
+                                        if (button === Qt.RightButton)
+                                            row.openPointMenu(pointName.mapToItem(page, point.position))
+                                        else if (!pointName.selectedText.length)
+                                            liveData.toggleCurve(row.pointKey)
+                                    }
+                                }
                             }
 
                             Text {
@@ -347,7 +397,7 @@ Item {
                                 id: rawVal
                                 Layout.preferredWidth: page.cols[3].width
                                 text: row.rawText; textFormat: Text.PlainText
-                                color: row.alarmed ? skin.bad : row.flash ? skin.accent : skin.textSecondary
+                                color: !row.fresh ? skin.muted : row.alarmed ? skin.bad : row.flash ? skin.accent : skin.textSecondary
                                 font.pixelSize: 13; font.family: "Consolas"
                                 horizontalAlignment: Text.AlignRight; elide: Text.ElideRight
                             }
@@ -356,7 +406,7 @@ Item {
                                 id: physVal
                                 Layout.preferredWidth: page.cols[4].width
                                 text: row.displayText; textFormat: Text.PlainText
-                                color: row.alarmed ? skin.bad : row.flash ? skin.accent : skin.text
+                                color: !row.fresh ? skin.muted : row.alarmed ? skin.bad : row.flash ? skin.accent : skin.text
                                 font.pixelSize: 13; font.family: "Consolas"; font.weight: Font.DemiBold
                                 horizontalAlignment: Text.AlignRight; elide: Text.ElideRight
                             }
@@ -407,20 +457,16 @@ Item {
 
                         HoverHandler { id: over; cursorShape: row.kindHeader ? Qt.PointingHandCursor : Qt.ArrowCursor }
                         TapHandler {
-                            acceptedButtons: Qt.LeftButton
-                            onTapped: {
-                                if (row.kindHeader) liveData.fold(row.groupIndex)
-                                else liveData.toggleCurve(row.pointKey)
-                            }
-                        }
-                        TapHandler {
-                            acceptedButtons: Qt.RightButton
-                            onTapped: (point) => {
-                                if (row.kindHeader) return
-                                page.menuKey = row.pointKey
-                                page.menuWritable = row.canWrite
-                                page.menuPlotted = row.plotted
-                                rowMenu.popup(row.mapToItem(page, point.position.x, point.position.y))
+                            acceptedButtons: Qt.LeftButton | Qt.RightButton
+                            onTapped: (point, button) => {
+                                if (row.kindHeader) {
+                                    if (button === Qt.LeftButton) liveData.fold(row.groupIndex)
+                                } else if (!pointName.contains(pointName.mapFromItem(row, point.position))) {
+                                    if (button === Qt.RightButton)
+                                        row.openPointMenu(row.mapToItem(page, point.position))
+                                    else
+                                        liveData.toggleCurve(row.pointKey)
+                                }
                             }
                         }
                     }
@@ -440,7 +486,7 @@ Item {
                         anchors.fill: parent
                         anchors.leftMargin: 14; anchors.rightMargin: 14
                         Text {
-                            text: liveData.plotVisible ? "单击点位行勾选/取消实时曲线 · 右键复制读数或写入数值"
+                            text: liveData.plotVisible ? "单击行切换曲线 · 拖选名称后按 Ctrl+C 复制 · 右键查看更多操作"
                                                       : "曲线已隐藏 · 在「视图」中勾选「实时曲线」可恢复"
                             color: skin.muted; font.pixelSize: 11
                             elide: Text.ElideRight; Layout.fillWidth: true
@@ -456,22 +502,61 @@ Item {
 
             // Empty filter state
             ColumnLayout {
+                id: emptyState
+                readonly property bool noSelection: liveData.onlySelected && liveData.traceCount === 0
+                readonly property bool noAlarms: liveData.onlyAlarms && liveData.alarmCount === 0
+                readonly property bool filtered: liveData.onlySelected || liveData.onlyAlarms || liveData.filterText.trim() !== ""
                 visible: list.count === 0
                 anchors.centerIn: parent
                 spacing: 6
                 Text {
                     Layout.alignment: Qt.AlignHCenter
-                    text: liveData.onlyAlarms ? "当前没有告警点位" : liveData.filterText ? "没有匹配的点位" : "还没有配置点位"
+                    text: emptyState.noSelection ? "还没有勾选点位"
+                        : emptyState.noAlarms ? "当前没有告警点位"
+                        : emptyState.filtered ? "没有匹配的点位" : "还没有配置点位"
                     color: skin.text; font.pixelSize: 14; font.weight: Font.Medium
                 }
                 Text {
                     Layout.alignment: Qt.AlignHCenter
-                    text: liveData.onlyAlarms ? "系统运行正常，可取消「仅告警」查看全部点位。" : "请检查搜索词或在设备配置中添加点位。"
+                    text: emptyState.noSelection ? "关闭「仅已选」后，单击点位行即可勾选。"
+                        : emptyState.noAlarms ? "关闭「仅告警」可查看其他点位。"
+                        : emptyState.filtered ? "请调整搜索词或筛选条件。" : "点击「管理点位」添加点位。"
                     color: skin.muted; font.pixelSize: 12
+                }
+                ActionButton {
+                    visible: emptyState.filtered
+                    Layout.alignment: Qt.AlignHCenter
+                    Layout.topMargin: 4
+                    compact: true
+                    text: "重置筛选"
+                    onClicked: {
+                        liveData.filterText = ""
+                        liveData.onlyAlarms = false
+                        liveData.onlySelected = false
+                    }
                 }
             }
         }
 
+    }
+
+    component LiveAction: MenuItem {
+        id: opt
+        implicitHeight: 32
+        leftPadding: 10
+        rightPadding: 10
+        contentItem: Text {
+            text: opt.text
+            textFormat: Text.PlainText
+            color: opt.highlighted ? skin.accent : skin.text
+            font.pixelSize: 12
+            font.weight: opt.highlighted ? Font.Medium : Font.Normal
+            verticalAlignment: Text.AlignVCenter
+        }
+        background: Rectangle {
+            radius: 6
+            color: opt.highlighted ? skin.accentSoft : "transparent"
+        }
     }
 
     Menu {
@@ -488,23 +573,34 @@ Item {
             border.color: skin.stroke
             radius: 10
         }
-        MenuItem {
+        LiveAction {
             objectName: "liveMenuCurve"
             text: page.menuPlotted ? "移出实时曲线" : "加入实时曲线"
             onTriggered: liveData.toggleCurve(page.menuKey)
         }
-        MenuItem {
+        LiveAction {
+            objectName: "liveMenuCopyName"
+            text: "复制点位名称"
+            onTriggered: liveData.copyPoint(page.menuKey, true)
+        }
+        LiveAction {
+            objectName: "liveMenuCopyReading"
             text: "复制当前读数"
             onTriggered: liveData.copyPoint(page.menuKey)
         }
-        MenuItem {
+        LiveAction {
             objectName: "liveMenuWrite"
             visible: page.menuWritable
             height: visible ? implicitHeight : 0
             text: "写入数值…"
             onTriggered: liveData.writePoint(page.menuKey)
         }
-        MenuItem {
+        MenuSeparator {
+            topPadding: 4; bottomPadding: 4
+            leftPadding: 6; rightPadding: 6
+            contentItem: Rectangle { implicitHeight: 1; color: skin.strokeSubtle }
+        }
+        LiveAction {
             objectName: "liveMenuEdit"
             text: "管理分组和点位…"
             onTriggered: station.managePoints(page.menuKey)

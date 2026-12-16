@@ -45,6 +45,10 @@ Item {
                 color: skin.muted; font.pixelSize: 11
             }
         }
+        Rectangle {
+            anchors { left: parent.left; right: parent.right; bottom: parent.bottom }
+            height: 1; color: skin.stroke
+        }
     }
 
     Grid {
@@ -72,14 +76,39 @@ Item {
                         color: skin.muted
                         font.pixelSize: 11
                     }
+                    Rectangle {
+                        visible: index === 3
+                        height: details.compact ? 22 : 24
+                        radius: height / 2
+                        width: Math.min(parent.width, alarmText.implicitWidth + 18)
+                        color: details.sample.alarm ? skin.badSoft : skin.inset
+                        border.color: details.sample.alarm ? skin.badStroke : skin.strokeSubtle
+                        Text {
+                            id: alarmText
+                            anchors.centerIn: parent
+                            width: Math.min(implicitWidth, parent.width - 12)
+                            text: reading
+                            textFormat: Text.PlainText
+                            font.pixelSize: details.compact ? 11 : 12
+                            font.weight: details.sample.alarm ? Font.DemiBold : Font.Medium
+                            color: details.sample.alarm ? skin.bad : skin.textSecondary
+                            horizontalAlignment: Text.AlignHCenter
+                            elide: Text.ElideRight
+                            HoverHandler { id: alarmOver }
+                            ToolTip.visible: alarmOver.hovered && alarmText.truncated
+                            ToolTip.text: "<qt>" + reading.replace(/&/g, "&amp;").replace(/</g, "&lt;") + "</qt>"
+                        }
+                    }
                     Text {
                         id: value
+                        visible: index !== 3
                         width: parent.width
                         text: reading
                         textFormat: Text.PlainText
-                        font.family: index < 3 ? "Consolas" : Qt.application.font.family
+                        font.family: "Consolas"
                         font.pixelSize: details.compact ? 13 : index < 2 ? 18 : 14
-                        color: index === 3 ? (details.sample.alarm ? skin.bad : skin.textSecondary) : skin.text
+                        font.weight: index === 1 ? Font.DemiBold : Font.Normal
+                        color: skin.text
                         elide: Text.ElideRight
                         HoverHandler { id: over }
                         ToolTip.visible: over.hovered && value.truncated

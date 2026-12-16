@@ -36,6 +36,7 @@ class Window : public QMainWindow {
     Q_PROPERTY(bool canStart READ canStart NOTIFY stateChanged)
     Q_PROPERTY(QString stateText READ stateText NOTIFY stateChanged)
     Q_PROPERTY(QVariantList deviceList READ deviceList NOTIFY devicesChanged)
+    Q_PROPERTY(QVariantMap projectStates READ projectStates NOTIFY projectStatesChanged)
     Q_PROPERTY(int page READ pageIndex NOTIFY pageChanged)
     Q_PROPERTY(QStringList pageTitles READ pageTitles CONSTANT)
     Q_PROPERTY(bool fullScreen READ isFullScreen NOTIFY presentationChanged)
@@ -55,11 +56,11 @@ class Window : public QMainWindow {
     Board *board = nullptr;
     Panels *panels = nullptr;
     QDockWidget *logDock = nullptr, *aiDock = nullptr, *railDock = nullptr, *curveDock = nullptr;
-    QDockWidget *historyDock = nullptr;
+    QDockWidget *historyDock = nullptr, *experimentDock = nullptr;
     QToolButton *enlargeCurve = nullptr, *statsButton = nullptr;
     int normalCurveHeight = 0;
-    bool historyDockSized = false;
-    QToolButton *networkStatus, *persistence, *contextStatus, *linkStatus, *sampleStatus, *warningStatus;
+    bool historyDockSized = false, experimentDockSized = false;
+    QToolButton *networkStatus, *persistence, *contextStatus, *linkStatus, *protocolStatus, *warningStatus;
     QPlainTextEdit *diagnostics;
     QCheckBox *pause;
     QString root;
@@ -93,6 +94,8 @@ class Window : public QMainWindow {
     void scheduleWorkspace();
     void saveWorkspace();
     QVariantList deviceRows;
+    QVariantMap rowStates;
+    QVariantMap projectState(int id) const;
     QList<int> order;
     void theme(bool);
     void build();
@@ -161,6 +164,7 @@ class Window : public QMainWindow {
     bool hasFailure() const { return failed.contains(selected); }
     bool canStart() const { return canToggle(selected); }
     QVariantList deviceList() const { return deviceRows; }
+    QVariantMap projectStates() const { return rowStates; }
     bool hasSidebar() const { return rail; }
     int sideWidth() const { return railWidth; }
     void setSidebar(bool value);
@@ -191,6 +195,7 @@ class Window : public QMainWindow {
     void selectionChanged();
     void stateChanged();
     void devicesChanged();
+    void projectStatesChanged();
     void pageChanged();
     void presentationChanged();
     void sidebarChanged();

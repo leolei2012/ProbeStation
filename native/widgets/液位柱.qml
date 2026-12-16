@@ -5,9 +5,9 @@ Item {
     readonly property bool ranged: tileData.maximum > tileData.minimum
     readonly property real ratio: !tileData.valid || !ranged ? 0
         : Math.max(0, Math.min(1, (tileData.value - tileData.minimum) / (tileData.maximum - tileData.minimum)))
-    readonly property color muted: tileData.dark ? "#aab2bd" : "#626c78"
+    readonly property color muted: tileData.dark ? "#8c94a3" : "#647082"
     readonly property color ink: !tileData.valid ? muted : tileData.alarm
-                                 ? (tileData.dark ? "#ff827d" : "#c82a36") : tileData.accent
+                                 ? (tileData.dark ? "#f87171" : "#c82a36") : tileData.accent
     readonly property bool compact: width < 185
 
     Rectangle {
@@ -16,9 +16,9 @@ Item {
         y: 6
         width: Math.round(Math.min(48, root.width * .155))
         height: Math.max(0, root.height - 12)
-        radius: 5
-        color: tileData.dark ? "#353b41" : "#e9eef4"
-        border.color: tileData.dark ? "#545b64" : "#c7d0da"
+        radius: 6
+        color: tileData.dark ? "#2c2f36" : "#e6ebf2"
+        border.color: tileData.dark ? "#3b3f4a" : "#cfd7e3"
         Rectangle {
             width: Math.max(0, parent.width - 6)
             height: Math.max(0, (parent.height - 6) * root.ratio)

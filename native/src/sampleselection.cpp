@@ -84,7 +84,7 @@ QList<QStringList> SampleSelection::cells(bool withHeadings, bool wholePreview) 
     if (rect.isEmpty())
         return result;
     if (withHeadings) {
-        QStringList row{"北京时间"};
+        QStringList row{"本地时间"};
         for (int c = rect.left(); c <= rect.right(); ++c)
             row << model()->headerData(c, Qt::Horizontal).toString();
         result << row;

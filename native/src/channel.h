@@ -1,5 +1,6 @@
 #pragma once
 #include "protocol.h"
+#include "masterhealth.h"
 #include "polling.h"
 #include <QTcpServer>
 #include <QTcpSocket>
@@ -19,6 +20,9 @@ class Channel : public QObject {
     QTimer tick, timeout, reconnect;
     QElapsedTimer since;
     PollPlan plan;
+    MasterHealth health;
+    MasterHealth::Status summary;
+    void publishStatus();
     int pending = -1, tx = 0, reading = -1, attempts = 0, failures = 0;
     int writeGroup = -1;
     qint64 gate = 0, retryAt = 0, sentAt = 0, nextReset = 0;
@@ -35,8 +39,8 @@ class Channel : public QObject {
     void pump();
     void receive(QIODevice *port);
     void trace(bool sending, QByteArrayView b);
-    void fail(QString error);
-    void complete(QString error, const Words &data = {}, bool retryable = true);
+    void fail(QString error, bool rebuilding = false);
+    void complete(MasterHealth::Reply outcome, QString error, const Words &data = {});
     void publish(const Group &g, const Words &w);
     void publishMemory();
 
@@ -52,6 +56,11 @@ class Channel : public QObject {
     void start();
     void stop();
     bool running() const { return active; }
+    const MasterHealth::Status &masterStatus() const { return summary; }
+    bool groupFresh(int group) const {
+        return active && online && !paused(group) &&
+               (d.slave || d.transport == "demo" || health.fresh(group));
+    }
     bool hasPendingWrite() const { return pending == -2 || queued.has_value(); }
     int port() const { return server.serverPort(); }
     QString submit(int group, int point, const Words &words, bool multiple);

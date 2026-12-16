@@ -21,7 +21,7 @@ TextField {
         implicitHeight: 32
         radius: 8
         color: field.activeFocus ? skin.surface : skin.inset
-        border.width: 1
+        border.width: field.activeFocus ? 1.5 : 1
         border.color: field.activeFocus ? skin.accent
                     : field.hovered ? (skin.dark ? "#464a54" : "#c5cedb") : skin.stroke
     }
@@ -48,7 +48,7 @@ TextField {
         }
     }
 
-    // Optional clear button when searchable and non-empty
+    // Optional clear button when searchable and non-empty (crisp vector cross)
     Rectangle {
         visible: field.searchable && field.text.length > 0
         anchors.right: parent.right
@@ -56,11 +56,18 @@ TextField {
         anchors.verticalCenter: parent.verticalCenter
         width: 18; height: 18; radius: 9
         color: clearHover.hovered ? skin.hover : "transparent"
-        Text {
-            anchors.centerIn: parent
-            text: "×"
-            color: clearHover.hovered ? skin.text : skin.muted
-            font.pixelSize: 13
+        Canvas {
+            anchors.centerIn: parent; width: 8; height: 8
+            property color ink: clearHover.hovered ? skin.text : skin.muted
+            onInkChanged: requestPaint()
+            onPaint: {
+                const ctx = getContext("2d"); ctx.reset()
+                ctx.strokeStyle = ink; ctx.lineWidth = 1.45; ctx.lineCap = "round"
+                ctx.beginPath()
+                ctx.moveTo(1.5, 1.5); ctx.lineTo(6.5, 6.5)
+                ctx.moveTo(6.5, 1.5); ctx.lineTo(1.5, 6.5)
+                ctx.stroke()
+            }
         }
         HoverHandler { id: clearHover; cursorShape: Qt.PointingHandCursor }
         TapHandler {

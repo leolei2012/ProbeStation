@@ -78,9 +78,11 @@ Item {
                     ActionButton { text: "整理空间"; compact: true; onClicked: archive.checkpoint() }
                 }
 
-                RowLayout {
+                GridLayout {
                     Layout.fillWidth: true
-                    spacing: 10
+                    columns: page.width < 680 ? 2 : 4
+                    columnSpacing: 10
+                    rowSpacing: 10
                     Repeater {
                         model: [
                             { label: "历史库大小", value: archive.stats.size, dot: skin.accent, icon: 0 },
@@ -198,7 +200,7 @@ Item {
                         id: rangeText
                         anchors { left: parent.left; right: parent.right; verticalCenter: parent.verticalCenter; leftMargin: 12; rightMargin: 12 }
                         text: archive.validRange
-                              ? station.deviceName + "   ·   " + archive.beginText + "   →   " + archive.endText + "（北京时间）"
+                              ? station.deviceName + "   ·   " + archive.beginText + "   →   " + archive.endText + "（本地时间）"
                               : "请在历史数据页选择有效的时间范围。"
                         textFormat: Text.PlainText
                         color: archive.validRange ? skin.accent : skin.muted

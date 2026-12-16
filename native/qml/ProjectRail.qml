@@ -70,8 +70,9 @@ Rectangle {
         dragId = entry.id
         dragOrigin = index
         dragTitle = entry.name
-        dragRunning = entry.running
-        dragFailed = entry.failed
+        const info = station.projectStates[entry.id]
+        dragRunning = info.running
+        dragFailed = info.failed
         updateDrag(sceneY)
     }
     function updateDrag(sceneY) {
@@ -156,6 +157,8 @@ Rectangle {
             id: projectRow
             required property var modelData
             required property int index
+            readonly property var runState: station.projectStates[modelData.id] || ({running: false, failed: false, canToggle: false})
+            readonly property color statusInk: runState.failed ? skin.bad : runState.waiting ? skin.warn : skin.good
             readonly property bool active: modelData.id === station.selected
             readonly property bool expanded: rail.isExpanded(modelData.id)
             readonly property var items: rail.visiblePages(modelData.hasBoard)
@@ -188,6 +191,8 @@ Rectangle {
                     radius: 8
                     color: headerArea.containsMouse ? skin.hover
                          : projectRow.active ? (skin.dark ? "#202227" : "#e7ecf3") : "transparent"
+                    border.width: projectRow.active ? 1 : 0
+                    border.color: skin.strokeSubtle
 
                     readonly property bool narrow: width < 196
                     RowLayout {
@@ -201,9 +206,8 @@ Rectangle {
                             id: chevron
                             Layout.preferredWidth: 12; Layout.preferredHeight: 12
                             property bool open: projectRow.expanded
-                            property color ink: folderHeader.narrow && projectRow.modelData.failed ? skin.bad
-                                              : folderHeader.narrow && projectRow.modelData.running ? skin.good
-                                              : projectRow.active ? skin.text : skin.muted
+                            property color ink: folderHeader.narrow && (projectRow.runState.running || projectRow.runState.failed)
+                                                ? projectRow.statusInk : projectRow.active ? skin.text : skin.muted
                             onOpenChanged: requestPaint()
                             onInkChanged: requestPaint()
                             onPaint: {
@@ -248,10 +252,11 @@ Rectangle {
                                 }
                             }
                             Rectangle {
-                                visible: projectRow.modelData.running || projectRow.modelData.failed
+                                visible: projectRow.runState.running || projectRow.runState.failed
                                 width: 8; height: 8; radius: 4
                                 anchors { right: parent.right; bottom: parent.bottom; rightMargin: 0; bottomMargin: 1 }
-                                color: projectRow.modelData.failed ? skin.bad : skin.good
+                                objectName: "projectIndicator" + projectRow.modelData.id
+                                color: projectRow.statusInk
                                 border.width: 1.5
                                 border.color: rail.color
                             }
@@ -285,7 +290,7 @@ Rectangle {
                         ActionButton {
                             id: runButton
                             objectName: "projectToggle" + projectRow.modelData.id
-                            readonly property bool running: projectRow.modelData.running
+                            readonly property bool running: projectRow.runState.running
                             Layout.preferredWidth: 32
                             Layout.preferredHeight: 28
                             compact: true
@@ -296,9 +301,10 @@ Rectangle {
                             background: Rectangle {
                                 radius: 7
                                 color: runButton.running ? skin.warnSoft : skin.goodSoft
-                                border.width: runButton.visualFocus || runButton.hovered ? 1 : 0
+                                border.width: 1
                                 border.color: runButton.visualFocus ? skin.accent
-                                            : runButton.running ? skin.warn : skin.good
+                                            : runButton.hovered ? (runButton.running ? skin.warn : skin.good)
+                                            : (runButton.running ? skin.warnStroke : skin.goodStroke)
                             }
                             contentItem: Item {
                                 Canvas {
@@ -306,7 +312,9 @@ Rectangle {
                                     anchors.centerIn: parent
                                     width: 16; height: 16
                                     scale: runButton.down ? 0.9 : 1
+                                    property bool activeRun: runButton.running
                                     property color ink: runButton.running ? skin.warn : skin.good
+                                    onActiveRunChanged: requestPaint()
                                     onInkChanged: requestPaint()
                                     onPaint: {
                                         const ctx = getContext("2d")
@@ -330,7 +338,7 @@ Rectangle {
                                     }
                                 }
                             }
-                            enabled: projectRow.modelData.canToggle
+                            enabled: projectRow.runState.canToggle
                             Accessible.name: text + " " + projectRow.modelData.name
                             ToolTip.visible: hovered
                             ToolTip.delay: 600
@@ -339,7 +347,7 @@ Rectangle {
                             property bool wasRunning: false
                             onPressed: {
                                 pressedId = projectRow.modelData.id
-                                wasRunning = projectRow.modelData.running
+                                wasRunning = projectRow.runState.running
                             }
                             onClicked: {
                                 if (pressedId === projectRow.modelData.id)
@@ -353,11 +361,20 @@ Rectangle {
                             Layout.preferredWidth: 24; Layout.preferredHeight: 24
                             radius: 6
                             color: moreArea.containsMouse ? skin.raised : "transparent"
-                            Text {
+                            Canvas {
                                 anchors.centerIn: parent
-                                text: "⋯"
-                                color: moreArea.containsMouse ? skin.text : skin.muted
-                                font.pixelSize: 14
+                                width: 14; height: 14
+                                property color ink: moreArea.containsMouse ? skin.text : skin.muted
+                                onInkChanged: requestPaint()
+                                onPaint: {
+                                    const ctx = getContext("2d"); ctx.reset()
+                                    ctx.fillStyle = ink
+                                    for (let i = 0; i < 3; i++) {
+                                        ctx.beginPath()
+                                        ctx.arc(3 + i * 4, 7, 1.25, 0, Math.PI * 2)
+                                        ctx.fill()
+                                    }
+                                }
                             }
                             MouseArea {
                                 id: moreArea
@@ -415,6 +432,7 @@ Rectangle {
                     ToolTip.text: projectRow.modelData.name + "\n"
                                   + (projectRow.modelData.deviceName === projectRow.modelData.name ? "" : projectRow.modelData.deviceName + "\n")
                                   + projectRow.modelData.endpoint
+                                  + (projectRow.runState.hint ? "\n" + projectRow.runState.hint : "")
                 }
 
                 Item {

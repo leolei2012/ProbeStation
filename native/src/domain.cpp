@@ -8,7 +8,7 @@ QString hex(int address) {
     return "0x" + QString::number(address, 16).rightJustified(4, '0').toUpper();
 }
 QString clockText(qint64 ms, bool date) {
-    return QDateTime::fromMSecsSinceEpoch(ms, QTimeZone::fromSecondsAheadOfUtc(28800))
+    return QDateTime::fromMSecsSinceEpoch(ms)
         .toString(date ? "yyyy-MM-dd HH:mm:ss.zzz" : "HH:mm:ss.zzz");
 }
 QStringList types() {

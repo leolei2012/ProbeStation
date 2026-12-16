@@ -98,6 +98,20 @@ class RestTests : public QObject {
         auto query = QString("?device_id=%1&start=0&end=%2").arg(id).arg(end + 1);
         QCOMPARE(request("GET", "history" + query), 200);
         QVERIFY(!data.object().value("rows").toArray().isEmpty());
+        const auto row = data.object()["rows"].toArray().first().toObject();
+        const auto sample = row["timestampMs"].toInteger();
+        QCOMPARE(row["time"].toString(), clockText(sample, true));
+        // The same sample must be reachable by local wall time and explicit UTC/offset timestamps.
+        const auto instant = QDateTime::fromMSecsSinceEpoch(sample, QTimeZone::UTC);
+        const auto local = instant.toLocalTime().toString("yyyy-MM-ddTHH:mm:ss.zzz");
+        const auto withOffset = instant.toOffsetFromUtc(8 * 3600).toString(Qt::ISODateWithMs);
+        for (const auto &start : {local, instant.toString(Qt::ISODateWithMs), withOffset}) {
+            const auto bounds = QString("?device_id=%1&end=%2&start=").arg(id).arg(sample + 1) +
+                                QString::fromLatin1(QUrl::toPercentEncoding(start));
+            const auto status = request("GET", "history" + bounds);
+            QVERIFY2(status == 200, qPrintable(bounds + " " + QString::fromUtf8(data.toJson())));
+            QCOMPARE(data.object()["rows"].toArray().first()["timestampMs"].toInteger(), sample);
+        }
         QCOMPARE(request("GET", "database"), 200);
         QCOMPARE(request("GET", "history/alarms" + query), 200);
         QVERIFY(!data.array().isEmpty());
@@ -133,6 +147,26 @@ class RestTests : public QObject {
         QCOMPARE(request("POST", "config/import", configs), 200);
         QCOMPARE(request("GET", "devices"), 200);
         QCOMPARE(data.array().size(), 2);
+
+        // A listening socket alone must not yield a healthy Modbus status.
+        QTcpServer silent;
+        QVERIFY(silent.listen(QHostAddress::LocalHost, 0));
+        QCOMPARE(request("POST", "devices",
+                         {{"name", "silent"}, {"transport", "tcp"}, {"ip", "127.0.0.1"},
+                          {"port", silent.serverPort()}, {"timeout", 90}, {"autoResetFailThreshold", 0}}),
+                 200);
+        const auto master = "devices/" + QString::number(data.object().value("id").toInt());
+        QCOMPARE(request("POST", master + "/groups", {{"name", "温度"}, {"start_address", 0}, {"quantity", 1}}),
+                 200);
+        QCOMPARE(request("PUT", master + "/active", {{"active", true}}), 200);
+        QTRY_VERIFY(request("GET", master + "/health", {}, true) == 200 &&
+                    data.object()["failed_groups"].toInt() == 1);
+        QCOMPARE(data.object()["enabled_groups"].toInt(), 1);
+        QVERIFY(data.object()["transport_ready"].toBool());
+        QCOMPARE(data.object()["transport_status"].toString(), "TCP 已连接");
+        QCOMPARE(data.object()["modbus_status"].toString(), "Modbus 无响应");
+        QVERIFY(data.object()["status"].toString().contains("温度"));
+        QCOMPARE(request("PUT", master + "/active", {{"active", false}}), 200);
     }
 };
 QTEST_MAIN(RestTests)

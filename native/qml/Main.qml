@@ -45,8 +45,9 @@ Rectangle {
         border.color: skin.accentStroke
         clip: true
         Rectangle {
-            anchors { left: parent.left; top: parent.top; bottom: parent.bottom }
-            width: 3.5
+            anchors { left: parent.left; top: parent.top; bottom: parent.bottom; leftMargin: 4; topMargin: 8; bottomMargin: 8 }
+            width: 3
+            radius: 1.5
             color: skin.accent
         }
         RowLayout {
@@ -143,7 +144,8 @@ Rectangle {
                         spacing: 10
                         Rectangle {
                             implicitWidth: 8; implicitHeight: 8; radius: 4
-                            color: modelData.failed ? skin.bad : modelData.running ? skin.good : skin.muted
+                            readonly property var info: station.projectStates[modelData.id] || ({})
+                            color: info.failed ? skin.bad : info.waiting ? skin.warn : info.running ? skin.good : skin.muted
                         }
                         Text {
                             text: modelData.name

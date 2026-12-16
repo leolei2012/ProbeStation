@@ -63,10 +63,11 @@ Rectangle {
 
     HoverHandler { id: cardHover }
 
-    // Subtle ambient top wash for telemetry card depth
+    // Subtle ambient top wash for telemetry card depth (inset inside rounded border)
     Rectangle {
-        anchors { left: parent.left; right: parent.right; top: parent.top }
+        anchors { left: parent.left; right: parent.right; top: parent.top; margins: 1 }
         height: 54
+        radius: 11
         opacity: card.kind === "note" ? 0.0 : (skin.dark ? 0.08 : 0.055)
         gradient: Gradient {
             GradientStop { position: 0.0; color: card.effectiveInk }
@@ -74,10 +75,11 @@ Rectangle {
         }
     }
 
-    // Crisp 2.5px top accent bar
+    // Crisp inset top accent bar — respects card radius: 12 corners cleanly
     Rectangle {
-        anchors { left: parent.left; right: parent.right; top: parent.top }
+        anchors { left: parent.left; right: parent.right; top: parent.top; leftMargin: 12; rightMargin: 12; topMargin: 1 }
         height: 2.5
+        radius: 1.5
         color: card.effectiveInk
         opacity: card.kind === "note" ? 0.45 : (card.fresh || card.online ? 0.92 : 0.32)
     }
@@ -102,7 +104,10 @@ Rectangle {
                 Text {
                     Layout.fillWidth: true
                     Layout.minimumWidth: 0
-                    text: card.tile.title || (card.sample && card.sample.name ? card.sample.name : "未命名组件")
+                    text: card.tile.title || (card.sample && card.sample.name ? card.sample.name
+                          : card.kind === "timer" ? "定时器"
+                          : card.kind === "note" ? "文字说明"
+                          : card.kind === "button" ? "操作按钮" : "未命名组件")
                     textFormat: Text.PlainText
                     color: skin.text
                     font.pixelSize: 14
@@ -122,24 +127,43 @@ Rectangle {
                 }
             }
 
-            // Dedicated top-right drag handle pill in edit mode
+            // Dedicated top-right drag handle pill in edit mode (6-dot vector grip)
             Rectangle {
                 id: dragHandle
                 visible: card.editing
                 Layout.alignment: Qt.AlignTop
                 implicitHeight: 24
                 Layout.preferredHeight: 24
-                implicitWidth: Math.max(48, dragLabel.implicitWidth + 14)
-                Layout.preferredWidth: Math.max(48, dragLabel.implicitWidth + 14)
+                implicitWidth: Math.max(54, dragRow.implicitWidth + 14)
+                Layout.preferredWidth: Math.max(54, dragRow.implicitWidth + 14)
                 radius: 6
                 color: dragArea.containsMouse || dragArea.pressed ? skin.accentSoft : skin.inset
                 border.color: dragArea.containsMouse || dragArea.pressed ? skin.accentStroke : skin.strokeSubtle
-                Text {
-                    id: dragLabel
+                RowLayout {
+                    id: dragRow
                     anchors.centerIn: parent
-                    text: "≡ 拖动"
-                    color: dragArea.containsMouse || dragArea.pressed ? skin.accent : skin.muted
-                    font.pixelSize: 11; font.weight: Font.Medium
+                    spacing: 5
+                    Canvas {
+                        Layout.preferredWidth: 8; Layout.preferredHeight: 12
+                        property color ink: dragArea.containsMouse || dragArea.pressed ? skin.accent : skin.muted
+                        onInkChanged: requestPaint()
+                        onPaint: {
+                            const ctx = getContext("2d"); ctx.reset()
+                            ctx.fillStyle = ink
+                            for (let r = 0; r < 3; r++) {
+                                for (let c = 0; c < 2; c++) {
+                                    ctx.beginPath()
+                                    ctx.arc(2 + c * 4, 2 + r * 4, 1.15, 0, Math.PI * 2)
+                                    ctx.fill()
+                                }
+                            }
+                        }
+                    }
+                    Text {
+                        text: "拖动"
+                        color: dragArea.containsMouse || dragArea.pressed ? skin.accent : skin.muted
+                        font.pixelSize: 11; font.weight: Font.Medium
+                    }
                 }
                 MouseArea {
                     id: dragArea
@@ -751,10 +775,18 @@ Rectangle {
             visible: card.editing
             Layout.fillWidth: true
             spacing: 4
-            Text {
+            Rectangle {
                 visible: card.width >= 210
-                text: (Number(card.tile.span || 1)) + " 列"
-                color: skin.muted; font.pixelSize: 11; font.family: "Consolas"
+                implicitHeight: 22; radius: 6
+                implicitWidth: spanChip.implicitWidth + 12
+                color: skin.inset
+                border.color: skin.strokeSubtle
+                Text {
+                    id: spanChip
+                    anchors.centerIn: parent
+                    text: (Number(card.tile.span || 1)) + " 列"
+                    color: skin.muted; font.pixelSize: 11; font.family: "Consolas"; font.weight: Font.Medium
+                }
             }
             Item { Layout.fillWidth: true }
             ActionButton { objectName: "boardNarrow" + card.pos; text: "−"; compact: true; implicitHeight: 24; horizontalPadding: 7; enabled: Number(card.tile.span || 1) > 1; onClicked: card.resize(card.pos, -1) }

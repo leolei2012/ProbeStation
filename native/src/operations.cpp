@@ -36,8 +36,6 @@ qint64 Operations::instant(QJsonValue value) {
     auto t = QDateTime::fromString(s, Qt::ISODateWithMs);
     if (!t.isValid())
         return -1;
-    if (t.timeSpec() == Qt::LocalTime)
-        t.setTimeZone(QTimeZone::fromSecondsAheadOfUtc(28800));
     return t.toMSecsSinceEpoch();
 }
 bool Operations::changes(QString name) {
@@ -291,7 +289,8 @@ void Operations::run(QString name, J p, Reply done) {
     if (name == "get_debug_snapshot") {
         auto result = RuntimeLog::summary(w->root, qMin(100, p["limit"].toInt(30)));
         auto status = [](QToolButton *button) -> J {
-            return {{"text", button->text()}, {"x", button->x()}, {"width", button->width()}};
+            return {{"text", button->text()}, {"visible", button->isVisible()},
+                    {"x", button->x()}, {"width", button->width()}};
         };
         result["deviceId"] = w->selected;
         result["page"] = w->pageTitles().value(w->page);
@@ -303,9 +302,13 @@ void Operations::run(QString name, J p, Reply done) {
             result["hmi"] = J{{"type", panel ? "qml" : "components"},
                               {"index", panel ? panel : w->board->current()}, {"editing", w->board->editing()}};
         }
-        result["footer"] = J{{"connection", status(w->linkStatus)}, {"sample", status(w->sampleStatus)},
+        result["footer"] = J{{"connection", status(w->linkStatus)}, {"modbus", status(w->protocolStatus)},
                              {"alarms", status(w->warningStatus)}, {"storage", status(w->persistence)}};
-        result["storage"] = J{{"buffered", w->pending.size()}, {"inFlight", w->inFlight},
+        qint64 lastSample = 0;
+        for (const auto &reading : w->latest.value(w->selected))
+            lastSample = qMax(lastSample, reading.time);
+        result["storage"] = J{{"lastSampleMs", lastSample},
+                              {"buffered", w->pending.size()}, {"inFlight", w->inFlight},
                               {"failed", w->failedBatches.size()}, {"lastSavedSampleMs", w->lastSavedSample}};
         return done(result, {});
     }
@@ -457,6 +460,14 @@ void Operations::run(QString name, J p, Reply done) {
     if (name == "get_device_health" || name == "get_recording_interval_status") {
         auto info = profile(d);
         if (auto c = w->connections.value(id)) {
+            const auto &health = c->masterStatus();
+            if (!health.link.isEmpty()) {
+                info["transport_status"] = health.link;
+                info["transport_ready"] = health.ready;
+                info["modbus_status"] = health.modbus;
+                info["failed_groups"] = health.failed;
+                info["enabled_groups"] = health.enabled;
+            }
             info["schedule"] = c->pollStats();
             info["requests"] = c->requestCount();
             info["connections"] = c->clientCount();

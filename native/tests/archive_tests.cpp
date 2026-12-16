@@ -1,6 +1,8 @@
 #include "archive.h"
 #include "config.h"
 #include "sheets.h"
+#include "plot.h"
+#include <cmath>
 #include <QClipboard>
 #include <QDockWidget>
 #include <QAction>
@@ -86,7 +88,7 @@ class ArchiveTests : public QObject {
         QVERIFY(!data->html().contains("x:num='18446744073709551615'"));
         if (qEnvironmentVariableIsSet("PS_SCREENSHOTS")) {
             sampleBook(sheet.cells(true), "excel-raw.xlsx");
-            QStringList headers{"北京时间"}, row{"2026-12-14 00:00:00.010"};
+            QStringList headers{"本地时间"}, row{"2026-12-14 00:00:00.010"};
             for (int i = 1; i <= 16384; ++i) {
                 headers << "P" + QString::number(i);
                 row << QString::number(i);
@@ -218,7 +220,7 @@ class ArchiveTests : public QObject {
             QCOMPARE(clipboard->text(), "12.3\t1\r\n12.3\t");
             QVERIFY(clipboard->mimeData()->html().contains("x:num='12.3'"));
             QTest::keyClick(surface, Qt::Key_C, Qt::ControlModifier | Qt::ShiftModifier);
-            QCOMPARE(clipboard->text(), "北京时间\t实际频率 · 1 (Hz)\t实际频率 · 2 (rpm)\r\n" +
+            QCOMPARE(clipboard->text(), "本地时间\t实际频率 · 1 (Hz)\t实际频率 · 2 (rpm)\r\n" +
                                             clockText(base + 1000, true) + "\t12.3\t1\r\n" +
                                             clockText(base + 999, true) + "\t12.3\t");
         }
@@ -475,6 +477,217 @@ class ArchiveTests : public QObject {
         QVERIFY(w.close());
     }
 
+    void localTimeExport() {
+        QTemporaryDir dir;
+        auto device = Device::example();
+        device.id = 1;
+        const auto &group = device.groups.first();
+        History store;
+        store.open(dir.filePath("history.duckdb"));
+        Batch batch;
+        for (const auto &date : {QDate(2025, 1, 18), QDate(2025, 7, 18), QDate(2025, 12, 18)}) {
+            const QDateTime local(date, QTime(12, 0, 1, 123));
+            batch << decode(device, group, group.points.first(), {12}, local.toMSecsSinceEpoch());
+            QCOMPARE(clockText(batch.last().time, true), local.toString("yyyy-MM-dd HH:mm:ss.zzz"));
+        }
+        store.append(batch);
+        QFile file(dir.filePath("local.csv"));
+        store.exportCsv({1, batch.first().time, batch.last().time + 1}, file.fileName());
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        QVERIFY(file.readLine().contains("local_time,device"));
+        for (const auto &sample : batch) {
+            const auto row = file.readLine().trimmed();
+            QVERIFY2(row.startsWith(clockText(sample.time, true).toUtf8()), row.constData());
+            QVERIFY(row.endsWith("," + QByteArray::number(sample.time)));
+        }
+    }
+
+    void experimentComparison() {
+        QTemporaryDir dir;
+        QString error;
+        auto device = Device::example();
+        const auto &group = device.groups.first();
+        const auto base = QDateTime(QDate(2025, 12, 9), QTime(9, 0)).toMSecsSinceEpoch();
+        {
+            Config config;
+            QVERIFY(config.open(dir.filePath("profiles.sqlite"), error));
+            QVERIFY(config.save(device, error));
+            History store;
+            store.open(dir.filePath("history.duckdb"));
+            for (int i = 0; i < 3; ++i) {
+                const auto start = base - i * 3600000LL;
+                const auto length = 180 + 30 * i;
+                Batch samples;
+                for (int s = 0; s < length; ++s) {
+                    const auto time = start + 1000 * s;
+                    const double t = qMax(0, s - 12 - 4 * i);
+                    const double speed = (45 + i * 3) * (1 - std::exp(-t / 22)) + 2 * std::sin(t / 12);
+                    samples << decode(device, group, group.points[0], {quint16(10 * speed)}, time);
+                    samples << decode(device, group, group.points[1],
+                                      {quint16(speed * 28 + 40 * std::sin(t / 7))}, time);
+                    if (i < 2)
+                        samples << decode(device, group, group.points[2], {3120}, time);
+                    else {
+                        auto point = group.points[2];
+                        point.unit = "mV";
+                        samples << decode(device, group, point, {1000}, time);
+                    }
+                }
+                store.append(samples);
+                store.save({{}, QString("升速测试 · 第 %1 轮").arg(3 - i), "对比启动响应与稳定转速",
+                            {device.id, start, start + 1000 * length}, true});
+            }
+        }
+        Window w(dir.path());
+        QVERIFY2(w.initialize(error), qPrintable(error));
+        w.resize(1320, 946);
+        w.show();
+        auto archive = w.findChild<Archive *>();
+        auto dock = w.findChild<QDockWidget *>("experimentCurveDock");
+        auto toggle = w.findChild<QAction *>("toggleExperimentPlot");
+        auto view = w.findChild<QQuickWidget *>("experimentCurveView");
+        auto main = w.findChild<QQuickWidget *>("workbench");
+        QVERIFY(archive && dock && toggle && view && main);
+        auto item = [](QQuickWidget *widget, const QString &name) -> QQuickItem * {
+            QList<QQuickItem *> items{widget->quickWindow()->contentItem()};
+            while (!items.isEmpty()) {
+                auto p = items.takeLast();
+                if (p->objectName() == name)
+                    return p;
+                items.append(p->childItems());
+            }
+            return nullptr;
+        };
+        auto click = [&](QQuickWidget *widget, const QString &name) {
+            auto p = item(widget, name);
+            if (!p || !p->isVisible() || !p->isEnabled())
+                return false;
+            QTest::mouseClick(widget, Qt::LeftButton, {}, p->mapToScene(p->boundingRect().center()).toPoint());
+            return true;
+        };
+        w.go(3);
+        QTRY_COMPARE(archive->comparisonCurveCount(), 1);
+        QTRY_VERIFY(dock->isVisible() && toggle->isChecked());
+        QTRY_VERIFY(item(main, "compareRecord2"));
+        QVERIFY(click(main, "compareRecord1"));
+        QTRY_COMPARE(archive->comparedRecords(), (QVariantList{0, 1}));
+        QVERIFY(click(main, "compareRecord2"));
+        QTRY_COMPARE(archive->comparedRecords(), (QVariantList{0, 1, 2}));
+        QTRY_COMPARE(archive->comparisonCurveCount(), 3);
+        QCOMPARE(archive->comparisonPoints().size(), 4);
+        QVERIFY(click(view, "pickExperimentPoints"));
+        QTRY_VERIFY(item(view, "experimentPoint1"));
+        QVERIFY(click(view, "experimentPoint1"));
+        QVERIFY(click(view, "experimentDone"));
+        QTRY_COMPARE(archive->comparisonCurveCount(), 6);
+        QCOMPARE(archive->comparisonPlots().size(), 2);
+        auto plot = [&](int i) {
+            return qobject_cast<Plot *>(item(view, "comparisonPlot" + QString::number(i)));
+        };
+        QTRY_VERIFY(plot(0) && plot(1) && !plot(1)->plotArea().isEmpty());
+        QCOMPARE(plot(0)->viewBounds().left(), 0.);
+        QCOMPARE(plot(1)->viewBounds().right(), 240000.);
+        QTest::qWait(100);
+        auto center = plot(0)->mapToScene(plot(0)->plotArea().center()).toPoint();
+        QTest::mouseMove(view, center, 15);
+        QTRY_VERIFY_WITH_TIMEOUT(qAbs(plot(1)->linkedTime() - 120000.) < 500., 2000);
+        if (qEnvironmentVariableIsSet("PS_SCREENSHOTS"))
+            QVERIFY(w.grab().save("experiment-hover.png"));
+        QVERIFY(plot(0)->setTickSpacing(10000, 0));
+        QVERIFY(plot(0)->viewBounds().width() < plot(1)->viewBounds().width());
+        const auto earlier = center - QPoint(130, 0);
+        const auto local = plot(0)->mapFromScene(earlier);
+        QTest::mouseMove(view, earlier);
+        QTRY_VERIFY(qAbs(plot(1)->linkedTime() - plot(0)->timeAt(local.x(), local.y())) < 1.);
+        plot(0)->resetView();
+        QTest::mouseMove(view, {5, 5});
+        QTRY_VERIFY(!qIsFinite(plot(1)->linkedTime()));
+        if (qEnvironmentVariableIsSet("PS_SCREENSHOTS")) {
+            QTest::qWait(160);
+            QVERIFY(w.grab().save("experiment-many.png"));
+        }
+        archive->setTimeAlignment(1);
+        QCOMPARE(plot(0)->viewBounds().left(), -240000.);
+        QCOMPARE(plot(1)->viewBounds().right(), 0.);
+        QVERIFY(plot(1)->setTickSpacing(5000, 0));
+        QVERIFY(plot(1)->viewBounds().right() < 0.);
+        plot(1)->resetView();
+        archive->setOffset(1, 1234);
+        QCOMPARE(plot(1)->viewBounds().right(), 1234.);
+        archive->setTimeAlignment(2);
+        QCOMPARE(plot(0)->viewBounds().left(), double(base - 7200000));
+        QCOMPARE(plot(1)->viewBounds().right(), double(base + 180000));
+        QVERIFY(!archive->setZeroAt(0, 0));
+        archive->setTimeAlignment(0);
+        QCOMPARE(archive->offsets().at(1).toLongLong(), 0LL);
+        QVERIFY(archive->setZeroAt(1, 16000));
+        QVERIFY(archive->setZeroAt(2, 20000));
+        QVERIFY(!archive->setZeroAt(0, 181000));
+        QCOMPARE(plot(0)->viewBounds().left(), -20000.);
+        QCOMPARE(plot(1)->viewBounds().left(), -20000.);
+        QVERIFY(click(view, "adjustExperiment"));
+        QTRY_VERIFY(item(view, "pickZero")->isVisible());
+        auto target = item(view, "shiftTarget");
+        QVERIFY(target);
+        QTRY_COMPARE(target->property("currentIndex").toInt(), 1);
+        QVERIFY(target->property("displayText").toString().startsWith("2 · "));
+        QVERIFY(click(view, "pickZero"));
+        const auto pos = plot(0)->mapToScene(plot(0)->plotArea().center()).toPoint();
+        QTest::mouseClick(view, Qt::LeftButton, {}, pos);
+        QTRY_VERIFY(qAbs(archive->offsets().at(1).toLongLong() + 116000) < 500);
+        QTest::mousePress(view, Qt::LeftButton, {}, pos);
+        QTest::mouseMove(view, pos + QPoint(40, 0));
+        QTest::mouseRelease(view, Qt::LeftButton, {}, pos + QPoint(40, 0));
+        QTRY_VERIFY(archive->offsets().at(1).toLongLong() > -110000);
+        archive->resetOffsets();
+        archive->setOffset(1, -4000);
+        archive->setOffset(2, -8000);
+        if (qEnvironmentVariableIsSet("PS_SCREENSHOTS")) {
+            QTest::qWait(150);
+            QVERIFY(w.grab().save("experiment-adjust.png"));
+            w.resize(815, 640);
+            QTest::qWait(180);
+            QVERIFY(w.grab().save("experiment-small.png"));
+            w.resize(1320, 946);
+        }
+        QVERIFY(click(view, "adjustExperiment"));
+        archive->setComparisonFields({0, 1, 2, 3, 2, -1});
+        QTRY_COMPARE(archive->comparisonCurveCount(), 9);
+        QCOMPARE(archive->comparisonPlots().size(), 4);
+        QCOMPARE(archive->comparisonPlots().at(2).toMap()["count"].toInt(), 2);
+        QCOMPARE(archive->comparisonPlots().at(3).toMap()["count"].toInt(), 1);
+        archive->setComparisonFields({});
+        QCOMPARE(archive->comparisonCurveCount(), 0);
+        archive->setComparisonFields({0, 1});
+        QTRY_COMPARE(archive->comparisonCurveCount(), 6);
+        dock->setFloating(true);
+        dock->resize(930, 630);
+        QTRY_VERIFY(dock->isFloating() && dock->isVisible());
+        QTRY_VERIFY(plot(1) && plot(1)->width() > 800);
+        if (qEnvironmentVariableIsSet("PS_SCREENSHOTS")) {
+            QTest::qWait(160);
+            QVERIFY(dock->grab().save("experiment-window.png"));
+        }
+        dock->close();
+        QTRY_VERIFY(!dock->isVisible() && !toggle->isChecked());
+        toggle->trigger();
+        QTRY_VERIFY(dock->isVisible());
+        dock->setFloating(false);
+        w.go(0);
+        QTRY_VERIFY(!dock->isVisible());
+        archive->resetDevice();
+        w.go(3);
+        QTRY_COMPARE(archive->comparisonCurveCount(), 6);
+        QCOMPARE(archive->offsets().at(2).toLongLong(), -8000LL);
+        QCOMPARE(archive->selectedComparisonFields(), (QVariantList{0, 1}));
+        archive->toggleComparison(1);
+        QTRY_COMPARE(archive->comparisonCurveCount(), 4);
+        QCOMPARE(archive->offsets().at(1).toLongLong(), -8000LL);
+        archive->clearComparisons();
+        QTRY_COMPARE(archive->comparisonCurveCount(), 2);
+        QVERIFY(w.close());
+    }
+
     void historyAndExperiments() {
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
@@ -512,7 +725,7 @@ class ArchiveTests : public QObject {
         QCOMPARE(archive->selectedFields().size(), 3);
         archive->editRange("2026-01-02 08:00:00.123", "2026-01-02 08:01:00.123");
         QCOMPARE(archive->range().from,
-                 QDateTime(QDate(2026, 1, 2), QTime(0, 0, 0, 123), QTimeZone::UTC).toMSecsSinceEpoch());
+                 QDateTime(QDate(2026, 1, 2), QTime(8, 0, 0, 123)).toMSecsSinceEpoch());
         QCOMPARE(archive->range().to - archive->range().from, 60000);
         QVERIFY(!archive->hasData());
         archive->editRange("invalid", "2026-01-02 08:01:00.123");
@@ -532,13 +745,17 @@ class ArchiveTests : public QObject {
         archive->saveExperiment({}, "第二轮", "作为参考", false);
         QTRY_COMPARE(archive->records().size(), 2);
         archive->selectRecord(0);
-        archive->compareWith(2);
+        archive->toggleComparison(1);
         QTRY_COMPARE(archive->comparisonCurveCount(), 2);
-        QCOMPARE(archive->secondaryFields().size(), 4);
-        archive->selectSignal(true, 1);
-        QTRY_VERIFY(archive->comparisonStatus().contains("单位不同"));
-        QCOMPARE(archive->comparisonCurveCount(), 0);
-        archive->compareWith(0);
+        archive->setManualPair(true);
+        QVERIFY(archive->manualPair());
+        QCOMPARE(archive->secondaryFields().size(), 1);
+        QVERIFY(archive->secondaryFields().first().contains("Hz"));
+        archive->selectSignal(false, 1);
+        QCOMPARE(archive->secondaryFields().size(), 1);
+        QVERIFY(archive->secondaryFields().first().contains("rpm"));
+        QTRY_COMPARE(archive->comparisonCurveCount(), 2);
+        archive->clearComparisons();
         QTRY_COMPARE(archive->comparisonCurveCount(), 1);
         auto id = archive->records().at(0).toMap().value("uid").toString();
         QVERIFY(!id.isEmpty());

@@ -8,6 +8,7 @@ Item {
     objectName: "experimentPage"
     Theme { id: skin }
     property bool ready: false
+    readonly property var members: archive.comparedRecords
     readonly property var record: archive.records[archive.selectedRecord] || null
     function activate() {
         if (visible && ready)
@@ -19,7 +20,7 @@ Item {
 
     ColumnLayout {
         anchors.fill: parent
-        spacing: 10
+        spacing: 7
 
         // Header bar
         RowLayout {
@@ -40,7 +41,19 @@ Item {
                     color: skin.accent; font.pixelSize: 11; font.family: "Consolas"; font.weight: Font.DemiBold
                 }
             }
-            Item { Layout.fillWidth: true }
+            Text {
+                Layout.fillWidth: true
+                Layout.minimumWidth: 0
+                color: skin.muted; font.pixelSize: 12; elide: Text.ElideRight
+                text: page.width < 720 || !page.record ? "" :
+                      page.members.length > 1 ? "已选 " + page.members.length + " 次实验 · 编辑和导出仅针对当前实验"
+                                             : "点击其他行的「＋ 对比」叠加实验"
+            }
+            ActionButton {
+                text: "显示曲线"; compact: true
+                visible: !!page.record && !archive.comparisonVisible
+                onClicked: archive.comparisonVisible = true
+            }
             ActionButton { text: "刷新"; compact: true; onClicked: archive.loadExperiments() }
             ActionButton { text: "编辑与锁定"; compact: true; enabled: !!page.record; onClicked: edit.edit(page.record) }
             ActionButton { text: "导出数据"; compact: true; enabled: !!page.record; onClicked: archive.exportExperiment() }
@@ -84,95 +97,197 @@ Item {
         // Experiment list card
         Rectangle {
             Layout.fillWidth: true
-            Layout.preferredHeight: Math.min(186, Math.max(92, page.height * 0.24))
+            Layout.fillHeight: true
             color: skin.surface
             border.color: skin.stroke; radius: 11
             visible: !!page.record
             clip: true
-            ListView {
-                id: list
-                objectName: "experiments"
-                anchors.fill: parent; anchors.margins: 6
-                clip: true
-                spacing: 4
-                model: archive.records
-                currentIndex: archive.selectedRecord
-                onCurrentIndexChanged: if (currentIndex >= 0) positionViewAtIndex(currentIndex, ListView.Contain)
-                ScrollBar.vertical: SlimScrollBar {}
-                delegate: Rectangle {
-                    id: card
-                    required property int index
-                    required property var modelData
-                    readonly property bool current: ListView.isCurrentItem
-                    height: 44; width: list.width - 8; radius: 8
-                    color: current ? skin.accentSoft : over.hovered ? skin.raised : "transparent"
-                    border.width: current ? 1 : 0
-                    border.color: skin.accentStroke
 
-                    // Left active indicator
-                    Rectangle {
-                        visible: card.current
-                        x: 4; anchors.verticalCenter: parent.verticalCenter
-                        width: 3; height: 20; radius: 1.5
-                        color: skin.accent
-                    }
+            ColumnLayout {
+                anchors.fill: parent
+                spacing: 0
 
+                // Subtle column header bar (mirrors delegate columns)
+                Rectangle {
+                    visible: page.height >= 175
+                    Layout.fillWidth: true
+                    implicitHeight: 30
+                    color: skin.inset
                     RowLayout {
                         anchors.fill: parent
-                        anchors.leftMargin: 14; anchors.rightMargin: 12
-                        spacing: 12
+                        anchors.leftMargin: 16; anchors.rightMargin: 13
+                        spacing: 10
+                        Text {
+                            Layout.preferredWidth: 21
+                            text: "#"
+                            horizontalAlignment: Text.AlignHCenter
+                            color: skin.muted; font.pixelSize: 11; font.family: "Consolas"; font.weight: Font.DemiBold
+                        }
                         Text {
                             Layout.fillWidth: true; Layout.minimumWidth: 80
-                            font.pixelSize: 13; font.weight: Font.DemiBold
-                            text: card.modelData.title; textFormat: Text.PlainText
-                            color: card.current ? skin.accent : skin.text
-                            elide: Text.ElideRight
-                            ToolTip.visible: truncated && over.hovered
-                            ToolTip.delay: 500; ToolTip.text: text
+                            text: "实验名称"
+                            color: skin.muted; font.pixelSize: 11; font.weight: Font.DemiBold
                         }
                         Text {
-                            Layout.preferredWidth: Math.min(186, page.width * 0.18)
-                            text: card.modelData.device; textFormat: Text.PlainText
-                            font.pixelSize: 12; color: skin.textSecondary; elide: Text.ElideRight
+                            visible: page.width >= 780
+                            Layout.preferredWidth: Math.min(168, page.width * 0.15)
+                            text: "设备"
+                            color: skin.muted; font.pixelSize: 11; font.weight: Font.DemiBold
                         }
                         Text {
-                            Layout.preferredWidth: page.width < 840 ? 170 : 350
-                            text: card.modelData.period; font.pixelSize: 12; font.family: "Consolas"
-                            color: skin.muted; elide: Text.ElideRight
-                            ToolTip.visible: truncated && over.hovered
-                            ToolTip.delay: 500; ToolTip.text: text
+                            visible: page.width >= 575
+                            Layout.preferredWidth: page.width < 950 ? 176 : 303
+                            text: "采样时段（本地时间）"
+                            color: skin.muted; font.pixelSize: 11; font.weight: Font.DemiBold
                         }
-                        Rectangle {
-                            implicitHeight: 22; radius: 11
+                        Text {
+                            visible: page.width >= 505
                             Layout.preferredWidth: 64
-                            color: card.modelData.locked ? skin.goodSoft : skin.inset
-                            border.color: card.modelData.locked ? skin.goodStroke : skin.strokeSubtle
-                            RowLayout {
-                                anchors.centerIn: parent
-                                spacing: 4
+                            horizontalAlignment: Text.AlignHCenter
+                            text: "保护状态"
+                            color: skin.muted; font.pixelSize: 11; font.weight: Font.DemiBold
+                        }
+                        Text {
+                            Layout.preferredWidth: 90
+                            horizontalAlignment: Text.AlignHCenter
+                            text: "对比操作"
+                            color: skin.muted; font.pixelSize: 11; font.weight: Font.DemiBold
+                        }
+                    }
+                    Rectangle {
+                        anchors { left: parent.left; right: parent.right; bottom: parent.bottom }
+                        height: 1; color: skin.strokeSubtle
+                    }
+                }
+
+                ListView {
+                    id: list
+                    objectName: "experiments"
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    Layout.margins: 6
+                    clip: true
+                    spacing: 2
+                    model: archive.records
+                    currentIndex: archive.selectedRecord
+                    onCurrentIndexChanged: if (currentIndex >= 0) positionViewAtIndex(currentIndex, ListView.Contain)
+                    ScrollBar.vertical: SlimScrollBar {}
+                    delegate: Rectangle {
+                        id: card
+                        required property int index
+                        required property var modelData
+                        readonly property int order: page.members.indexOf(index)
+                        readonly property bool current: index === archive.selectedRecord
+                        height: page.height < 200 ? 32 : 39; width: list.width - (list.contentHeight > list.height ? 8 : 0); radius: 8
+                        color: current ? skin.accentSoft : over.hovered ? skin.raised : "transparent"
+                        border.width: current ? 1 : 0
+                        border.color: skin.accentStroke
+
+                        Item {
+                            anchors.fill: parent
+                            anchors.rightMargin: 100
+                            HoverHandler { id: over; cursorShape: Qt.PointingHandCursor }
+                            TapHandler { onTapped: archive.selectRecord(card.index) }
+                        }
+                        RowLayout {
+                            anchors.fill: parent
+                            anchors.leftMargin: 10; anchors.rightMargin: 7
+                            spacing: 10
+                            Item {
+                                implicitWidth: 21; implicitHeight: 21
                                 Rectangle {
-                                    implicitWidth: 5; implicitHeight: 5; radius: 2.5
-                                    color: card.modelData.locked ? skin.good : skin.muted
+                                    anchors.fill: parent; radius: 6
+                                    color: card.order >= 0 ? archive.comparisonColor(card.order) : skin.strokeSubtle
+                                    visible: card.order >= 0
+                                    Text {
+                                        anchors.centerIn: parent; text: card.order + 1
+                                        color: "#0c1826"; font.pixelSize: 12; font.weight: Font.Bold
+                                    }
                                 }
-                                Text {
-                                    text: card.modelData.locked ? "已锁定" : "未锁定"
-                                    color: card.modelData.locked ? skin.good : skin.muted
-                                    font.pixelSize: 11; font.weight: Font.Medium
+                            }
+                            Text {
+                                Layout.fillWidth: true; Layout.minimumWidth: 80
+                                font.pixelSize: 13; font.weight: Font.DemiBold
+                                text: card.modelData.title; textFormat: Text.PlainText
+                                color: card.current ? skin.accent : skin.text
+                                elide: Text.ElideRight
+                                ToolTip.visible: truncated && over.hovered
+                                ToolTip.delay: 500; ToolTip.text: text
+                            }
+                            Text {
+                                visible: page.width >= 780
+                                Layout.preferredWidth: Math.min(168, page.width * 0.15)
+                                text: card.modelData.device; textFormat: Text.PlainText
+                                font.pixelSize: 12; color: skin.textSecondary; elide: Text.ElideRight
+                            }
+                            Text {
+                                visible: page.width >= 575
+                                Layout.preferredWidth: page.width < 950 ? 176 : 303
+                                readonly property string period: card.modelData.period
+                                text: page.width < 950 ? period.slice(0, 23) :
+                                      period.slice(0, 10) === period.slice(-23, -13) ?
+                                          period.slice(0, 23) + "  →  " + period.slice(-12) : period; font.pixelSize: 12; font.family: "Consolas"
+                                color: skin.muted; elide: Text.ElideRight
+                                ToolTip.visible: (truncated || period !== text) && periodHover.hovered
+                                ToolTip.delay: 500; ToolTip.text: period
+                                HoverHandler { id: periodHover }
+                            }
+                            Rectangle {
+                                visible: page.width >= 505
+                                implicitHeight: 22; radius: 11
+                                Layout.preferredWidth: 64
+                                color: card.modelData.locked ? skin.goodSoft : skin.inset
+                                border.color: card.modelData.locked ? skin.goodStroke : skin.strokeSubtle
+                                RowLayout {
+                                    anchors.centerIn: parent
+                                    spacing: 4
+                                    Rectangle {
+                                        implicitWidth: 5; implicitHeight: 5; radius: 2.5
+                                        color: card.modelData.locked ? skin.good : skin.muted
+                                    }
+                                    Text {
+                                        text: card.modelData.locked ? "已锁定" : "未锁定"
+                                        color: card.modelData.locked ? skin.good : skin.muted
+                                        font.pixelSize: 11; font.weight: Font.Medium
+                                    }
+                                }
+                            }
+                            Item {
+                                implicitWidth: 90; implicitHeight: 28
+                                Rectangle {
+                                    visible: card.current
+                                    anchors.centerIn: parent
+                                    width: curBadgeText.implicitWidth + 16
+                                    height: 22; radius: 11
+                                    color: skin.surface
+                                    border.color: skin.accentStroke
+                                    Text {
+                                        id: curBadgeText
+                                        anchors.centerIn: parent
+                                        text: "当前实验"
+                                        color: skin.accent; font.pixelSize: 11; font.weight: Font.DemiBold
+                                    }
+                                }
+                                ActionButton {
+                                    objectName: "compareRecord" + card.index
+                                    visible: !card.current
+                                    anchors.fill: parent
+                                    compact: true
+                                    text: card.order > 0 ? "移出对比" : "＋ 对比"
+                                    onClicked: archive.toggleComparison(card.index)
                                 }
                             }
                         }
                     }
-                    HoverHandler { id: over; cursorShape: Qt.PointingHandCursor }
-                    TapHandler { onTapped: archive.selectRecord(card.index) }
                 }
             }
         }
 
         // Metadata info strip
         Rectangle {
-            visible: !!page.record
+            visible: !!page.record && page.height >= 170
             Layout.fillWidth: true
-            implicitHeight: 34; radius: 8
+            implicitHeight: 32; radius: 8
             color: skin.inset
             border.color: skin.strokeSubtle
             RowLayout {
@@ -182,7 +297,7 @@ Item {
                 Rectangle { implicitWidth: 6; implicitHeight: 6; radius: 3; color: skin.accent }
                 Text {
                     Layout.fillWidth: true
-                    text: page.record ? page.record.period + "   ·   " + (page.record.notes || "暂无备注") : ""
+                    text: page.record ? "备注   " + (page.record.notes || "暂无备注") + "    ·    " + page.record.period : ""
                     textFormat: Text.PlainText
                     font.pixelSize: 12; color: skin.textSecondary
                     elide: Text.ElideRight; maximumLineCount: 1
@@ -193,97 +308,5 @@ Item {
             }
         }
 
-        // Comparison selector bar
-        RowLayout {
-            visible: !!page.record
-            Layout.fillWidth: true
-            spacing: 8
-            ChoiceBox {
-                Layout.fillWidth: true; Layout.preferredWidth: 1
-                model: archive.primaryFields
-                currentIndex: archive.primaryIndex
-                enabled: count > 0
-                onActivated: index => archive.selectSignal(false, index)
-                ToolTip.visible: hovered; ToolTip.text: currentText; ToolTip.delay: 450
-            }
-            ChoiceBox {
-                Layout.fillWidth: true; Layout.preferredWidth: 1
-                model: archive.comparisons
-                currentIndex: archive.comparison
-                onActivated: index => archive.compareWith(index)
-                ToolTip.visible: hovered; ToolTip.text: currentText; ToolTip.delay: 450
-            }
-            ChoiceBox {
-                Layout.fillWidth: true; Layout.preferredWidth: 1
-                visible: archive.comparison > 0
-                model: archive.secondaryFields
-                currentIndex: archive.secondaryIndex
-                enabled: count > 0
-                onActivated: index => archive.selectSignal(true, index)
-                ToolTip.visible: hovered; ToolTip.text: currentText; ToolTip.delay: 450
-            }
-        }
-
-        // Comparison Plot card
-        Rectangle {
-            visible: !!page.record
-            Layout.fillWidth: true
-            Layout.fillHeight: true
-            color: skin.surface; radius: 11; border.color: skin.stroke
-            clip: true
-
-            ColumnLayout {
-                anchors.fill: parent
-                spacing: 0
-
-                Rectangle {
-                    Layout.fillWidth: true
-                    implicitHeight: 34
-                    color: skin.inset
-                    RowLayout {
-                        anchors.fill: parent
-                        anchors.leftMargin: 12; anchors.rightMargin: 8
-                        spacing: 8
-                        Rectangle { implicitWidth: 7; implicitHeight: 7; radius: 3.5; color: !archive.comparisonStatus ? skin.accent : skin.muted }
-                        Text { text: "实验经过时间曲线"; color: skin.text; font.pixelSize: 12; font.weight: Font.DemiBold }
-                        Item { Layout.fillWidth: true }
-                        Text {
-                            visible: page.width > 900
-                            text: "横轴为实验经过时间 · 滚轮缩放 · 拖动平移 · 双击复位"
-                            color: skin.muted; font.pixelSize: 11
-                        }
-                        CurveControls { targetPlot: chart }
-                    }
-                    Rectangle {
-                        anchors { left: parent.left; right: parent.right; bottom: parent.bottom }
-                        height: 1; color: skin.strokeSubtle
-                    }
-                }
-
-                Item {
-                    Layout.fillWidth: true
-                    Layout.fillHeight: true
-                    Plot {
-                        id: chart
-                        objectName: "comparisonPlot"
-                        anchors.fill: parent; anchors.margins: 4
-                        visible: !archive.comparisonStatus
-                        Component.onCompleted: archive.attachComparison(this)
-                    }
-                    Text {
-                        anchors.centerIn: parent
-                        text: archive.comparisonStatus
-                        font.pixelSize: 13; color: skin.muted
-                    }
-                    TapHandler { onDoubleTapped: chart.resetView() }
-                }
-            }
-        }
-
-        Text {
-            visible: !!page.record
-            text: "横轴显示实验经过时间，叠加对比时请选择相同单位的物理量；双击曲线可快速复位缩放。"
-            font.pixelSize: 11; color: skin.muted
-        }
     }
 }

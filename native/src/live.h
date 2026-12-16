@@ -12,6 +12,7 @@ class Live final : public QAbstractListModel {
     Q_OBJECT
     Q_PROPERTY(QString filterText READ filterText WRITE setFilterText NOTIFY filterChanged)
     Q_PROPERTY(bool onlyAlarms READ onlyAlarms WRITE setOnlyAlarms NOTIFY filterChanged)
+    Q_PROPERTY(bool onlySelected READ onlySelected WRITE setOnlySelected NOTIFY filterChanged)
     Q_PROPERTY(QString alarmText READ alarmText NOTIFY alarmsChanged)
     Q_PROPERTY(int alarmCount READ alarmCount NOTIFY alarmsChanged)
     Q_PROPERTY(bool allFolded READ allFolded NOTIFY foldChanged)
@@ -33,6 +34,8 @@ class Live final : public QAbstractListModel {
     void setFilterText(QString text);
     bool onlyAlarms() const { return alarmsOnly; }
     void setOnlyAlarms(bool on);
+    bool onlySelected() const { return selectedOnly; }
+    void setOnlySelected(bool on);
     int alarmCount() const { return alerts.size(); }
     QString alarmText() const { return alerts.join("\n"); }
     bool allFolded() const;
@@ -52,7 +55,7 @@ class Live final : public QAbstractListModel {
     Q_INVOKABLE void clearCurves();
     Q_INVOKABLE void attachPlot(QObject *item);
     Plot *currentPlot() const;
-    Q_INVOKABLE void copyPoint(QString key);
+    Q_INVOKABLE void copyPoint(QString key, bool nameOnly = false);
     Q_INVOKABLE void writePoint(QString key);
     bool deliverWriteResult(Channel *channel, const QString &message, bool ok);
 
@@ -116,11 +119,13 @@ class Live final : public QAbstractListModel {
     QStringList alerts, curves;
     static constexpr int defaultWindowSeconds = 600;
     int seconds = defaultWindowSeconds;
-    bool alarmsOnly = false, raw = false, showPlot = true;
+    bool alarmsOnly = false, selectedOnly = false, raw = false, showPlot = true;
     QElapsedTimer clock;
     QTimer flashTimer;
 
     void rebuildRows();
+    void resetRows();
+    void applyFilters();
     void updateReadings(bool reset);
     void updatePlot(bool reset);
     void saveCurves();

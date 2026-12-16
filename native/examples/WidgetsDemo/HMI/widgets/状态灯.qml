@@ -5,8 +5,8 @@ Item {
     // 如仅某个状态码表示开启，可将下面的条件改为 tileData.value === 1。
     readonly property bool lit: tileData.valid && tileData.value !== 0
     readonly property bool alarm: tileData.valid && tileData.alarm !== ""
-    readonly property color muted: tileData.dark ? "#aab2bd" : "#626c78"
-    readonly property color ink: alarm ? (tileData.dark ? "#ff827d" : "#c82a36")
+    readonly property color muted: tileData.dark ? "#8c94a3" : "#647082"
+    readonly property color ink: alarm ? (tileData.dark ? "#f87171" : "#c82a36")
                                       : lit ? tileData.accent : muted
     readonly property int diameter: Math.round(Math.min(94, height * .73, width * .31))
 

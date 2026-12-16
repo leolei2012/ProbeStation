@@ -12,7 +12,7 @@ Rectangle {
         anchors { fill: parent; leftMargin: 12; rightMargin: 12; bottomMargin: 8 }
         color: skin.surface
         border.color: skin.stroke
-        radius: 9
+        radius: 11
     }
 
     Plot {
@@ -47,9 +47,9 @@ Rectangle {
     }
     Rectangle {
         visible: liveData.traceCount === 0
-        anchors.centerIn: parent
+        anchors.centerIn: frame
         height: emptyCurveCol.implicitHeight + 22
-        width: Math.min(parent.width - 32, emptyCurveCol.implicitWidth + 36)
+        width: Math.min(frame.width - 32, emptyCurveCol.implicitWidth + 36)
         radius: 10
         color: skin.inset
         border.color: skin.strokeSubtle

@@ -38,15 +38,50 @@ Popup {
         spacing: 10
         RowLayout {
             Layout.fillWidth: true
-            ActionButton { text: "‹"; compact: true; onClicked: popup.moveMonth(-1) }
+            ActionButton {
+                id: prevMonthBtn
+                compact: true; implicitWidth: 30; horizontalPadding: 0
+                Accessible.name: "上个月"
+                onClicked: popup.moveMonth(-1)
+                contentItem: Item {
+                    Canvas {
+                        anchors.centerIn: parent; width: 12; height: 12
+                        property color ink: prevMonthBtn.hovered ? skin.text : skin.muted
+                        onInkChanged: requestPaint()
+                        onPaint: {
+                            const ctx = getContext("2d"); ctx.reset()
+                            ctx.strokeStyle = ink; ctx.lineWidth = 1.6; ctx.lineCap = "round"; ctx.lineJoin = "round"
+                            ctx.beginPath(); ctx.moveTo(7.5, 2.5); ctx.lineTo(4, 6); ctx.lineTo(7.5, 9.5); ctx.stroke()
+                        }
+                    }
+                }
+            }
             Text {
                 Layout.fillWidth: true
                 horizontalAlignment: Text.AlignHCenter
                 font.pixelSize: 15; font.weight: Font.DemiBold; color: skin.text
                 text: Qt.formatDate(popup.showing, "yyyy 年 M 月")
             }
-            ActionButton { text: "›"; compact: true; onClicked: popup.moveMonth(1) }
+            ActionButton {
+                id: nextMonthBtn
+                compact: true; implicitWidth: 30; horizontalPadding: 0
+                Accessible.name: "下个月"
+                onClicked: popup.moveMonth(1)
+                contentItem: Item {
+                    Canvas {
+                        anchors.centerIn: parent; width: 12; height: 12
+                        property color ink: nextMonthBtn.hovered ? skin.text : skin.muted
+                        onInkChanged: requestPaint()
+                        onPaint: {
+                            const ctx = getContext("2d"); ctx.reset()
+                            ctx.strokeStyle = ink; ctx.lineWidth = 1.6; ctx.lineCap = "round"; ctx.lineJoin = "round"
+                            ctx.beginPath(); ctx.moveTo(4.5, 2.5); ctx.lineTo(8, 6); ctx.lineTo(4.5, 9.5); ctx.stroke()
+                        }
+                    }
+                }
+            }
         }
+        Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: skin.strokeSubtle }
         DayOfWeekRow {
             Layout.fillWidth: true
             Layout.preferredHeight: 24
@@ -71,6 +106,8 @@ Popup {
                     && model.month === popup.selected.getMonth() && model.day === popup.selected.getDate()
                 radius: 8
                 color: active ? skin.accent : over.hovered ? skin.hover : "transparent"
+                border.width: !active && model.today ? 1 : 0
+                border.color: skin.accentStroke
                 Text {
                     anchors.centerIn: parent
                     text: parent.model.day
@@ -85,7 +122,7 @@ Popup {
         Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: skin.strokeSubtle }
         RowLayout {
             spacing: 8
-            Text { text: "北京时间"; color: skin.muted; font.pixelSize: 12 }
+            Text { text: "本地时间"; color: skin.muted; font.pixelSize: 12 }
             TextBox {
                 id: clock
                 Layout.fillWidth: true

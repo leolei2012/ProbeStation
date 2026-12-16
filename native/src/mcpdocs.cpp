@@ -30,7 +30,7 @@ const QList<Topic> topics{
      ":/agent/docs/agent/tips.md"},
     {"readings", "设备与实时读数", "识别设备、站号、点位和数据区，检查采样质量和通信状态",
      ":/agent/docs/agent/readings.md"},
-    {"history", "历史、实验和录制", "北京时间、时间范围、翻页、CSV 或 XLSX 导出及录制结果",
+    {"history", "历史、实验和录制", "本地时间、时间范围、翻页、CSV 或 XLSX 导出及录制结果",
      ":/agent/docs/agent/history.md"},
     {"hmi", "设计 HMI", "按点位设计组件或整页 QML，检查绑定、预览、截图与信任流程",
      ":/agent/docs/agent/hmi.md"},

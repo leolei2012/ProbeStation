@@ -196,17 +196,19 @@ Item {
             }
         }
 
-        // 3 Interactive Quick-Start Cards
-        RowLayout {
+        // 3 Interactive Quick-Start Cards (responsive 3-col -> 1-col on narrow windows)
+        GridLayout {
             objectName: "welcomeActions"
             Layout.fillWidth: true
             Layout.topMargin: 4
-            spacing: 12
+            columns: welcome.width < 540 ? 1 : 3
+            columnSpacing: 12
+            rowSpacing: 10
 
             // Card 1: New Project (Primary accented card)
             Rectangle {
                 Layout.fillWidth: true; Layout.preferredWidth: 1
-                implicitHeight: 112
+                implicitHeight: welcome.width < 540 ? 88 : 112
                 radius: 12
                 color: newOver.hovered ? (skin.dark ? "#22324d" : "#eef4fe") : skin.surface
                 border.width: 1
@@ -251,7 +253,7 @@ Item {
             // Card 2: Open Project
             Rectangle {
                 Layout.fillWidth: true; Layout.preferredWidth: 1
-                implicitHeight: 112
+                implicitHeight: welcome.width < 540 ? 88 : 112
                 radius: 12
                 color: openOver.hovered ? skin.raised : skin.surface
                 border.width: 1
@@ -301,7 +303,7 @@ Item {
             Rectangle {
                 objectName: "tryDemo"
                 Layout.fillWidth: true; Layout.preferredWidth: 1
-                implicitHeight: 112
+                implicitHeight: welcome.width < 540 ? 88 : 112
                 radius: 12
                 color: demoOver.hovered ? (skin.dark ? "#1b2e26" : "#edf9f2") : skin.surface
                 border.width: 1

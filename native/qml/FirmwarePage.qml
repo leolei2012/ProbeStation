@@ -145,7 +145,7 @@ Item {
                         delegate: Rectangle {
                             required property var modelData
                             readonly property bool chosen: page.selectedFile === modelData.file
-                            width: list.width - 8
+                            width: list.width - (list.contentHeight > list.height ? 8 : 0)
                             height: 54
                             radius: 9
                             color: chosen ? skin.accentSoft : hit.hovered ? skin.raised : skin.inset

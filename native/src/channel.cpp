@@ -112,11 +112,11 @@ class RtuBus final : public QObject {
             deleteLater();
         }
     }
-    void reset(const QString &reason) {
+    void reset(const QString &reason, bool rebuilding = false) {
         // Detach all clients before allowing the next frame. Their queued
         // writes are discarded by fail(), never carried across this reopen.
         while (!members.isEmpty())
-            (*members.cbegin())->fail(reason);
+            (*members.cbegin())->fail(reason, rebuilding);
     }
 };
 Channel::Channel(Device profile, QObject *parent)
@@ -134,14 +134,15 @@ Channel::Channel(Device profile, QObject *parent)
             return;
         }
         if (pending != -1)
-            complete("等待响应超时");
+            complete(MasterHealth::Reply::Timeout, "等待响应超时");
         else
             fail("连接超时");
     });
     connect(&socket, &QTcpSocket::connected, this, [this] {
         timeout.stop();
         online = true;
-        emit status("已连接", false);
+        health.opened();
+        publishStatus();
         pump();
     });
     connect(&socket, &QTcpSocket::errorOccurred, this, [this] {
@@ -182,9 +183,19 @@ void Channel::start() {
     active = true;
     since.start();
     plan.reset(d);
+    health.reset(d.groups.size());
+    summary = {};
     gate = retryAt = nextReset = 0;
     attempts = failures = 0;
     open();
+}
+
+void Channel::publishStatus() {
+    const auto next = health.describe(d);
+    if (summary == next)
+        return;
+    summary = next;
+    emit status(summary.detail, summary.bad());
 }
 
 void Channel::open() {
@@ -209,11 +220,14 @@ void Channel::open() {
             }
         }
         online = true;
-        emit status(d.slave ? "正在监听" : "串口已打开", false);
-        if (d.slave)
+        if (d.slave) {
+            emit status("正在监听", false);
             publishMemory();
-        else
+        } else {
+            health.opened();
+            publishStatus();
             pump();
+        }
     } else if (d.slave) {
         QHostAddress host;
         if (!host.setAddress(d.host)) {
@@ -228,7 +242,8 @@ void Channel::open() {
         emit status("正在监听 · 等待主站", false);
         publishMemory();
     } else {
-        emit status("正在连接", false);
+        // A retry in progress does not prove that the previous error has cleared.
+        publishStatus();
         timeout.start(d.timeout);
         socket.connectToHost(d.host, d.port);
     }
@@ -263,12 +278,13 @@ void Channel::stop() {
     reconnect.stop();
     disconnectLink();
 }
-void Channel::fail(QString error) {
+void Channel::fail(QString error, bool rebuilding) {
     if (!active)
         return;
-    if (d.slave)
+    if (d.slave) {
         stop();
-    else {
+        emit status((isRtu() ? "串口异常 · " : "TCP 监听异常 · ") + error, true);
+    } else {
         if (pending >= 0)
             plan.frame(pending, since.elapsed() - sentAt, attempts > 0, false);
         if (reading >= 0)
@@ -276,17 +292,24 @@ void Channel::fail(QString error) {
         reconnect.start(d.connectRetry);
         disconnectLink();
         error += QString(" · %1 ms 后重连").arg(d.connectRetry);
+        health.disconnected(rebuilding ? QString() : error, rebuilding);
+        publishStatus();
     }
-    emit status(error, true);
     emit diagnostic(error);
 }
 
 bool Channel::setPaused(int group, bool pause) {
     if (d.slave || group < 0 || group >= d.groups.size())
         return false;
+    if (d.groups[group].enabled == !pause)
+        return true;
     d.groups[group].enabled = !pause;
     if (!active)
         return true;
+    if (d.transport != "demo") {
+        health.record(group, MasterHealth::Reply::Waiting);
+        publishStatus();
+    }
     if (!pause)
         plan.resume(group);
     if (pause && queued && group == writeGroup) {
@@ -396,7 +419,8 @@ void Channel::pump() {
     trace(true, bytes);
 }
 
-void Channel::complete(QString error, const Words &data, bool retryable) {
+void Channel::complete(MasterHealth::Reply outcome, QString error, const Words &data) {
+    const bool retryable = outcome != MasterHealth::Reply::Exception;
     timeout.stop();
     if (bus)
         bus->release(this);
@@ -432,13 +456,12 @@ void Channel::complete(QString error, const Words &data, bool retryable) {
                 const Words values = std::exchange(chunks, Words{});
                 // Reopening a shared physical port must be based on link-wide
                 // failures. A healthy station proves the bus is responding.
+                const bool changed = g.enabled && health.record(previous, outcome, error);
                 int &streak = bus ? bus->failures : failures;
                 if (error.isEmpty()) {
                     streak = 0;
                     if (g.enabled)
                         publish(g, values);
-                    if (active)
-                        emit status("采集中", false);
                 } else {
                     emit diagnostic(g.name + " · " + error);
                     if (!active)
@@ -451,13 +474,14 @@ void Channel::complete(QString error, const Words &data, bool retryable) {
                         streak = 0;
                         QString reason = g.name + " · " + error + " · 连续失败，重建连接";
                         if (bus)
-                            bus->reset(reason);
+                            bus->reset(reason, true);
                         else
-                            fail(reason);
+                            fail(reason, true);
                         return;
                     }
-                    emit status(g.name + " · " + error, true);
                 }
+                if (active && changed)
+                    publishStatus();
             }
         }
     }
@@ -483,7 +507,7 @@ void Channel::receive(QIODevice *port) {
             trace(false, buf);
             buf.clear();
             if (!d.slave)
-                complete("帧格式或 CRC 校验失败");
+                complete(MasterHealth::Reply::BadFrame, "帧格式或 CRC 校验失败");
             else if (!isRtu())
                 static_cast<QTcpSocket *>(port)->disconnectFromHost();
             return;
@@ -514,7 +538,10 @@ void Channel::receive(QIODevice *port) {
             continue;
         Words data;
         QString error = mb::check(current.pdu, f.pdu, data);
-        complete(error, data, !error.startsWith("Modbus"));
+        const auto outcome = error.isEmpty() ? MasterHealth::Reply::Valid
+                             : error.startsWith("Modbus") ? MasterHealth::Reply::Exception
+                                                          : MasterHealth::Reply::Invalid;
+        complete(outcome, error, data);
         return;
     }
 }

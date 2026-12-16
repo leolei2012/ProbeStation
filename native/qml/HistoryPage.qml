@@ -30,7 +30,13 @@ Item {
     }
     ArchiveDialog { id: saveDialog }
 
-    OverlayPointPicker { id: overlayPicker }
+    OverlayPointPicker {
+        id: overlayPicker
+        points: visible ? archive.pointOptions : []
+        selection: archive.selectedFields
+        hint: "勾选后同步更新曲线和采样明细"
+        onSelectionEdited: indices => archive.setSelectedFields(indices)
+    }
 
     ColumnLayout {
         anchors.fill: parent
@@ -56,7 +62,7 @@ Item {
                     RowLayout {
                         Layout.fillWidth: page.width < 744
                         spacing: 7
-                        Text { visible: page.width > 570; text: "北京时间"; color: skin.muted; font.pixelSize: 12; font.weight: Font.Medium }
+                        Text { visible: page.width > 570; text: "本地时间"; color: skin.muted; font.pixelSize: 12; font.weight: Font.Medium }
                         TextBox {
                             id: beginField
                             objectName: "historyBegin"
@@ -210,13 +216,28 @@ Item {
             Layout.minimumHeight: 100
         }
 
-        // Footer hint
-        Text {
+        // Footer hint strip (matches ExperimentPage metadata bar)
+        Rectangle {
             Layout.fillWidth: true
-            visible: archive.hasData
-            text: sampleTable.hint
-            font.pixelSize: 11; color: skin.muted
-            elide: Text.ElideRight
+            visible: archive.hasData && page.height >= 220
+            implicitHeight: 28
+            radius: 8
+            color: skin.inset
+            border.color: skin.strokeSubtle
+            RowLayout {
+                anchors { fill: parent; leftMargin: 10; rightMargin: 10 }
+                spacing: 7
+                Rectangle {
+                    implicitWidth: 6; implicitHeight: 6; radius: 3
+                    color: sampleTable.hasSelection ? skin.accent : skin.muted
+                }
+                Text {
+                    Layout.fillWidth: true
+                    text: sampleTable.hint
+                    font.pixelSize: 11; color: sampleTable.hasSelection ? skin.textSecondary : skin.muted
+                    elide: Text.ElideRight
+                }
+            }
         }
     }
 }

@@ -45,6 +45,96 @@ class Peer : public QTcpServer {
 class PollingTests : public QObject {
     Q_OBJECT
   private slots:
+    void serialHealth() {
+        // Exercise the same RTU status transitions without touching a user's COM port.
+        Device d = Device::example();
+        d.transport = "rtu";
+        d.path = "COM7";
+        using Reply = MasterHealth::Reply;
+        MasterHealth health;
+        health.reset(1);
+        health.opened();
+        auto s = health.describe(d);
+        QCOMPARE(s.link, "串口已打开");
+        QCOMPARE(s.modbus, "Modbus 等待响应");
+        QVERIFY(!health.fresh(0));
+        QVERIFY(health.record(0, Reply::Timeout, "等待响应超时"));
+        QVERIFY(!health.record(0, Reply::Timeout, "等待响应超时"));
+        s = health.describe(d);
+        QVERIFY(s.ready && !s.linkError && s.bad());
+        QCOMPARE(s.link, "串口已打开");
+        QCOMPARE(s.modbus, "Modbus 无响应");
+        QCOMPARE(s.groupFailures.size(), 1);
+        QCOMPARE(s.groupFailures.first().name, d.groups.first().name);
+        QCOMPARE(s.groupFailures.first().reason, "等待响应超时");
+        QVERIFY(s.detail.contains("运行状态 · 从站 1 / FC3 · 等待响应超时"));
+        health.disconnected({}, true);
+        QCOMPARE(health.describe(d).link, "串口重连中");
+        QCOMPARE(health.describe(d).modbus, "Modbus 无响应");
+        health.opened();
+        QCOMPARE(health.describe(d).detail, s.detail);
+        QVERIFY(health.describe(d).groupFailures == s.groupFailures);
+        health.record(0, Reply::BadFrame, "CRC");
+        QCOMPARE(health.describe(d).modbus, "Modbus 帧校验失败");
+        health.record(0, Reply::Exception, "异常码 02");
+        QCOMPARE(health.describe(d).modbus, "Modbus 异常响应");
+        health.record(0, Reply::Valid);
+        QVERIFY(health.fresh(0) && !health.describe(d).bad());
+        health.disconnected("端口被占用", false);
+        s = health.describe(d);
+        QCOMPARE(s.link, "串口异常");
+        QCOMPARE(s.modbus, "Modbus 待连接");
+        QVERIFY(!s.ready && s.linkError && s.detail.contains("端口被占用"));
+        health.opened();
+        QVERIFY(!health.fresh(0) && health.describe(d).bad());
+        health.record(0, Reply::Valid);
+        QVERIFY(!health.describe(d).bad());
+        QCOMPARE(health.describe(d).modbus, "Modbus 正常");
+    }
+
+    void independentGroups() {
+        Peer peer;
+        QVERIFY(peer.listen(QHostAddress::LocalHost, 0));
+        auto d = peer.device();
+        d.timeout = 65;
+        d.interval = 30;
+        d.autoResetFailThreshold = 0;
+        auto silent = d.groups.first();
+        silent.unit = 2;
+        silent.name = "回读";
+        for (auto &point : silent.points)
+            point.key += "-2";
+        d.groups.append(silent);
+        bool recovered = false;
+        mb::Memory m(d);
+        peer.respond = [&](QTcpSocket *s, mb::Frame f) {
+            if (f.unit != 2 || recovered)
+                Peer::answer(s, f, m.answer(f.pdu));
+        };
+        Channel c(d);
+        QSignalSpy data(&c, &Channel::samples), status(&c, &Channel::status);
+        c.start();
+        QTRY_COMPARE(c.masterStatus().failed, 1);
+        QCOMPARE(c.masterStatus().modbus, "Modbus 异常 1/2 组");
+        QVERIFY(c.masterStatus().detail.contains("回读 · 从站 2 / FC3"));
+        QVERIFY(c.groupFresh(0) && !c.groupFresh(1));
+        status.clear();
+        const auto samples = data.size();
+        QVERIFY(c.setPaused(1, false));
+        QTRY_VERIFY(data.size() >= samples + 3);
+        QVERIFY(status.isEmpty());
+        QVERIFY(c.setPaused(1, true));
+        QCOMPARE(c.masterStatus().modbus, "Modbus 正常");
+        QCOMPARE(c.masterStatus().enabled, 1);
+        QVERIFY(c.masterStatus().groupFailures.isEmpty());
+        QVERIFY(c.setPaused(1, false));
+        QVERIFY(!c.groupFresh(1));
+        QTRY_COMPARE(c.masterStatus().failed, 1);
+        recovered = true;
+        QTRY_COMPARE(c.masterStatus().modbus, "Modbus 正常");
+        QVERIFY(c.groupFresh(0) && c.groupFresh(1));
+    }
+
     void settings() {
         Device d = Device::example();
         d.transport = "rtu";
@@ -212,6 +302,7 @@ class PollingTests : public QObject {
         QVERIFY(sent[1] - sent[0] >= d.timeout + d.retryDelay - 10);
         QVERIFY(peer.frames[0].tx != peer.frames[1].tx);
         const auto group = c.pollStats()["groups"].toArray().first().toObject();
+        QCOMPARE(c.masterStatus().modbus, "Modbus 正常");
         QCOMPARE(group["retries"].toInt(), 1);
         QCOMPARE(group["successes"].toInt(), 1);
     }
@@ -228,6 +319,8 @@ class PollingTests : public QObject {
         c.start();
         QTRY_VERIFY(!status.isEmpty() && status.last().first().toString().contains("异常码"));
         QTest::qWait(100);
+        QCOMPARE(c.masterStatus().link, "TCP 已连接");
+        QCOMPARE(c.masterStatus().modbus, "Modbus 异常响应");
         QCOMPARE(peer.frames.size(), 1);
         QCOMPARE(peer.connections, 1);
     }
@@ -319,9 +412,24 @@ class PollingTests : public QObject {
                 Peer::answer(s, f, m.answer(f.pdu));
         };
         Channel c(d);
-        QSignalSpy data(&c, &Channel::samples);
+        QSignalSpy data(&c, &Channel::samples), status(&c, &Channel::status);
         c.start();
         QTRY_VERIFY(!data.isEmpty());
+        bool timedOut = false, rebuilding = false, reopened = false;
+        for (const auto &event : status) {
+            const auto text = event.first().toString();
+            if (text.contains("Modbus 正常"))
+                break;
+            timedOut |= text.contains("Modbus 无响应");
+            if (timedOut) {
+                QVERIFY(event.last().toBool());
+                QVERIFY(text.contains("Modbus 无响应"));
+                rebuilding |= text.contains("TCP 重连中");
+                reopened |= rebuilding && text.contains("TCP 已连接");
+            }
+        }
+        QVERIFY(timedOut && reopened);
+        QCOMPARE(c.masterStatus().modbus, "Modbus 正常");
         QCOMPARE(peer.connections, 2);
         QVERIFY(peer.frames.size() >= 3);
     }

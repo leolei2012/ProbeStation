@@ -9,7 +9,6 @@
 
 namespace ps {
 namespace {
-using Fields = QList<QPair<QString, QString>>;
 QString historyVisibilityKey(int device) {
     return QString("history/%1/plotVisible").arg(device);
 }
@@ -21,24 +20,8 @@ qint64 parseTime(QString value) {
     value = value.trimmed();
     if (!form.match(value).hasMatch())
         return -1;
-    auto date = QDateTime::fromString(value.replace(' ', 'T') + "+08:00", Qt::ISODateWithMs);
+    auto date = QDateTime::fromString(value.replace(' ', 'T'), Qt::ISODateWithMs);
     return date.isValid() ? date.toMSecsSinceEpoch() : -1;
-}
-QStringList descriptions(const Fields &fields) {
-    QStringList result;
-    result.reserve(fields.size());
-    for (const auto &pair : fields)
-        result << pair.second;
-    return result;
-}
-int indexOf(const Fields &fields, const QString &key) {
-    for (int i = 0; i < fields.size(); ++i)
-        if (fields[i].first == key)
-            return i;
-    return -1;
-}
-int findOrFirst(const Fields &fields, const QString &key) {
-    return fields.isEmpty() ? -1 : qMax(0, indexOf(fields, key));
 }
 int findExperiment(const QList<Experiment> &list, const QString &id) {
     for (int i = 0; i < list.size(); ++i)
@@ -204,12 +187,6 @@ QVariantList Archive::selectedFields() const {
     }
     return result;
 }
-QStringList Archive::primaryFields() const {
-    return descriptions(first);
-}
-QStringList Archive::secondaryFields() const {
-    return descriptions(second);
-}
 Plot *Archive::historyPlot() const {
     return chart;
 }
@@ -220,8 +197,8 @@ QJsonObject Archive::historyView() const {
                      {"columnWidths", columnWidths},
                      {"minutes", minutes}};
     if (!minutes && validRange()) {
-        view["begin"] = start;
-        view["end"] = end;
+        view["beginMs"] = startMs;
+        view["endMs"] = endMs;
     }
     return view;
 }
@@ -254,37 +231,21 @@ void Archive::resetHistoryZoom() {
     if (chart)
         chart->resetView();
 }
-void Archive::resetComparisonZoom() {
-    if (comparisonChart)
-        comparisonChart->resetView();
-}
 void Archive::attachHistory(QObject *plot) {
     chart = qobject_cast<Plot *>(plot);
     w->projects->bindPlot(chart, "historyTicks");
     if (chart)
         chart->setLines(historyLines);
 }
-void Archive::attachComparison(QObject *plot) {
-    comparisonChart = qobject_cast<Plot *>(plot);
-    w->projects->bindPlot(comparisonChart, "comparisonTicks");
-    if (comparisonChart)
-        comparisonChart->setLines(comparisonLines, true);
-}
 void Archive::updateHistory(QList<Trace> lines) {
     historyLines = std::move(lines);
     if (chart)
         chart->setLines(historyLines);
 }
-void Archive::updateComparison(QList<Trace> lines) {
-    comparisonLines = std::move(lines);
-    if (comparisonChart)
-        comparisonChart->setLines(comparisonLines, true);
-}
 Range Archive::range() const {
-    auto a = parseTime(start), b = parseTime(end);
-    if (a < 0 || b <= a)
+    if (startMs < 0 || endMs <= startMs)
         return {w->selected, 0, 0};
-    return {w->selected, a, b};
+    return {w->selected, startMs, endMs};
 }
 bool Archive::validRange() const {
     auto r = range();
@@ -313,19 +274,37 @@ void Archive::resetDevice() {
     model->setRaw(useRaw);
     columnWidths = view["columnWidths"].toObject();
     minutes = view["minutes"].toInt(60);
-    start = view["begin"].toString();
-    end = view["end"].toString();
+    auto savedTime = [&view](const QString &key) -> qint64 {
+        if (view.contains(key + "Ms"))
+            return view.value(key + "Ms").toInteger(-1);
+        // Earlier layouts stored wall times in UTC+08. Migrate only those saved endpoints.
+        auto old = view.value(key).toString().replace(' ', 'T');
+        auto parsed = QDateTime::fromString(old + "+08:00", Qt::ISODateWithMs);
+        return parsed.isValid() ? parsed.toMSecsSinceEpoch() : -1;
+    };
+    startMs = savedTime("begin");
+    endMs = savedTime("end");
+    start = clockText(startMs, true);
+    end = clockText(endMs, true);
     if (minutes || !validRange())
         setRecent(minutes > 0 && minutes <= 1440 ? minutes : 60);
     experimentView = views["experiments"].toObject();
-    primary = secondary = firstChoice = secondChoice = -1;
+    primary = firstChoice = secondChoice = -1;
+    paired = false;
     list.clear();
     entries.clear();
-    options.clear();
-    first.clear();
+    members.clear();
+    recordFields.clear();
+    combined.clear();
+    pointChoices.clear();
+    pointIds.clear();
     second.clear();
-    updateComparison({});
+    clearGraphs({});
     emit recordsChanged();
+    emit comparisonSelectionChanged();
+    emit comparisonFieldsChanged();
+    emit comparisonVisibleChanged();
+    emit alignmentChanged();
     emit signalsChanged();
     storage.clear();
     invalidateHistory();
@@ -348,8 +327,10 @@ void Archive::invalidateHistory() {
 void Archive::setRecent(int duration) {
     auto now = QDateTime::currentMSecsSinceEpoch();
     minutes = duration;
-    start = clockText(now - duration * 60000LL, true);
-    end = clockText(now, true);
+    startMs = now - duration * 60000LL;
+    endMs = now;
+    start = clockText(startMs, true);
+    end = clockText(endMs, true);
     emit periodChanged();
 }
 void Archive::openHistory() {
@@ -367,6 +348,10 @@ void Archive::recent(int duration) {
 void Archive::editRange(const QString &begin, const QString &until) {
     if (start == begin && end == until)
         return;
+    if (start != begin)
+        startMs = parseTime(begin);
+    if (end != until)
+        endMs = parseTime(until);
     start = begin;
     end = until;
     minutes = 0;
@@ -531,7 +516,7 @@ void Archive::exportSheet() {
 void Archive::exportData(Range r) {
     if (!r.device || r.from >= r.to)
         return;
-    auto path = QFileDialog::getSaveFileName(w, "导出全部点位 · 北京时间",
+    auto path = QFileDialog::getSaveFileName(w, "导出全部点位 · 本地时间",
                                              "ProbeStation_" + QString::number(r.device) + "_" +
                                                  QDateTime::currentDateTime().toString("yyyyMMdd_hhmmss"),
                                              "CSV (*.csv);;Excel (*.xlsx)");
@@ -602,136 +587,6 @@ void Archive::removeExperiment() {
     w->work([this, e] {
         w->history.forget(e.id, e.range.device);
         w->post([this] { loadExperiments(); });
-    });
-}
-void Archive::loadExperiments() {
-    auto version = ++recordVersion;
-    w->work([this, version] {
-        auto records = w->history.experiments();
-        w->post([this, version, records] {
-            if (version != recordVersion)
-                return;
-            const auto a = primary >= 0 ? list.at(primary).id : experimentView["record"].toString();
-            const auto b = secondary >= 0 ? list.at(secondary).id : experimentView["comparison"].toString();
-            entries.clear();
-            options = {"不叠加对比"};
-            list = records;
-            for (const auto &e : list) {
-                auto device = w->devices.value(e.range.device).name + "  #" + QString::number(e.range.device);
-                auto date = clockText(e.range.from, true);
-                entries << QVariantMap{{"uid", e.id},
-                                       {"title", e.title},
-                                       {"device", device},
-                                       {"notes", e.notes},
-                                       {"period", date + "  →  " + clockText(e.range.to, true)},
-                                       {"locked", e.locked}};
-                options << e.title + " · " + device + " · " + date;
-            }
-            primary = list.isEmpty() ? -1 : qMax(0, findExperiment(list, a));
-            secondary = findExperiment(list, b);
-            if (primary == secondary)
-                secondary = -1;
-            emit recordsChanged();
-            loadFields();
-        });
-    });
-}
-void Archive::saveExperimentView() {
-    experimentView = {{"record", list.value(primary).id},
-                      {"comparison", list.value(secondary).id},
-                      {"signal", first.value(firstChoice).first},
-                      {"reference", second.value(secondChoice).first}};
-    w->projects->updateView("experiments", experimentView);
-}
-void Archive::selectRecord(int index) {
-    if (index < 0 || index >= list.size())
-        return;
-    primary = index;
-    if (primary == secondary)
-        secondary = -1;
-    saveExperimentView();
-    emit recordsChanged();
-    loadFields();
-}
-void Archive::compareWith(int index) {
-    if (primary < 0 || index < 0 || index > list.size())
-        return;
-    secondary = index - 1;
-    if (secondary == primary)
-        secondary = -1;
-    saveExperimentView();
-    emit recordsChanged();
-    loadFields();
-}
-void Archive::loadFields() {
-    const auto version = ++fieldsVersion;
-    ++comparisonVersion;
-    auto a = firstChoice >= 0 ? first.at(firstChoice).first : experimentView["signal"].toString();
-    auto b = secondChoice >= 0 ? second.at(secondChoice).first : experimentView["reference"].toString();
-    first.clear();
-    second.clear();
-    firstChoice = secondChoice = -1;
-    comparisonMessage = primary < 0 ? "从历史数据页选择时段并存为实验" : "正在加载点位…";
-    updateComparison({});
-    emit signalsChanged();
-    if (primary < 0)
-        return;
-    auto x = list.at(primary).range, y = list.value(secondary).range;
-    w->work([this, version, x, y, a, b] {
-        auto fieldsA = w->history.signalsFor(x);
-        auto fieldsB = y.device ? w->history.signalsFor(y) : Fields{};
-        w->post([this, version, fieldsA, fieldsB, a, b] {
-            if (version != fieldsVersion)
-                return;
-            first = fieldsA;
-            second = fieldsB;
-            firstChoice = findOrFirst(first, a);
-            secondChoice = findOrFirst(second, b.isEmpty() ? first.value(firstChoice).first : b);
-            plotComparison();
-        });
-    });
-}
-void Archive::selectSignal(bool other, int index) {
-    if (index < 0 || index >= (other ? second : first).size())
-        return;
-    (other ? secondChoice : firstChoice) = index;
-    saveExperimentView();
-    plotComparison();
-}
-void Archive::plotComparison() {
-    const auto version = ++comparisonVersion;
-    updateComparison({});
-    if (primary < 0 || firstChoice < 0 || (secondary >= 0 && secondChoice < 0)) {
-        comparisonMessage = "所选实验没有可显示的采样";
-        emit signalsChanged();
-        return;
-    }
-    QList<QPair<Experiment, QString>> selections{{list.at(primary), first.at(firstChoice).first}};
-    if (secondary >= 0)
-        selections << qMakePair(list.at(secondary), second.at(secondChoice).first);
-    comparisonMessage = "正在加载曲线…";
-    emit signalsChanged();
-    w->work([this, version, selections] {
-        QList<Trace> lines;
-        for (const auto &[e, key] : selections) {
-            auto line = w->history.trace(e.range, key);
-            for (auto &p : line.points)
-                p.rx() -= e.range.from;
-            line.title = e.title + " / " + line.title;
-            line.color = Plot::traceColor(lines.size());
-            lines << line;
-        }
-        w->post([this, version, lines] {
-            if (version != comparisonVersion)
-                return;
-            if (lines.size() == 2 && lines[0].unit != lines[1].unit)
-                comparisonMessage = "两个点位的单位不同，请选择相同单位的物理量";
-            else {
-                comparisonMessage.clear();
-                updateComparison(lines);
-            }
-            emit signalsChanged();
-        });
     });
 }
 void Archive::info() {

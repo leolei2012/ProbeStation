@@ -130,6 +130,7 @@ class ProjectsTests : public QObject {
             live->setUseRaw(true);
             live->setPlotVisible(false);
             live->setOnlyAlarms(true);
+            live->setOnlySelected(true);
             live->foldAll(true);
             w.go(2);
             archive->recent(15);
@@ -148,17 +149,20 @@ class ProjectsTests : public QObject {
             QCOMPARE(view().value("history")["points"][0].toString(), points[2]["key"].toString());
             QCOMPARE(view().value("live")["points"][0].toString(), liveKey);
             QCOMPARE(view().value("live")["windowSeconds"].toInt(), 95);
+            QVERIFY(view().value("live")["onlySelected"].toBool());
             QTRY_VERIFY(view().value("workspace")["pollStats"].toBool());
             QVERIFY(!projects->modified());
             w.action("demo");
             w.action("toggle");
             QCOMPARE(live->windowSeconds(), 600);
             QVERIFY(!live->onlyAlarms());
+            QVERIFY(!live->onlySelected());
             QVERIFY(live->plotVisible());
             QVERIFY(!live->useRaw());
             QVERIFY(archive->selectedFields().isEmpty());
             QVERIFY(w.choose(id));
             QCOMPARE(live->windowSeconds(), 95);
+            QVERIFY(live->onlySelected());
             QTRY_COMPARE(archive->historyCurveCount(), 2);
             QCOMPARE(archive->selectedFields(), (QVariantList{2, 0}));
             QVERIFY(!w.hasSidebar());
@@ -181,6 +185,7 @@ class ProjectsTests : public QObject {
             QTRY_COMPARE(archive->historyPlot()->tickSpacing(), QSizeF(1000, 50));
             QCOMPARE(live->windowSeconds(), 95);
             QVERIFY(live->useRaw() && !live->plotVisible() && live->onlyAlarms());
+            QVERIFY(live->onlySelected());
             QCOMPARE(live->traceCount(), 1);
             live->toggleCurve(liveKey);
             QCOMPARE(live->traceCount(), 0);
@@ -253,8 +258,9 @@ class ProjectsTests : public QObject {
         QVERIFY(w.choose(ids.first()));
         QCOMPARE(panels->current(), 1);
         QTRY_VERIFY2(panels->loaded(), qPrintable(panels->error()));
-        for (const auto &row : w.deviceList())
-            QVERIFY(!row.toMap().value("running").toBool());
+        const auto projectStates = w.projectStates();
+        for (const auto &state : projectStates)
+            QVERIFY(!state.toMap().value("running").toBool());
         QVERIFY(w.findChildren<Channel *>().isEmpty());
 
         // A project without QML must stay independent of a running project with a dashboard.

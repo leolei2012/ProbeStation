@@ -6,8 +6,11 @@ class Plot : public QQuickPaintedItem {
     Q_OBJECT
     QList<Trace> curves;
     QVector<double> gaps;
+    bool comparison = false;
     bool elapsed = false, zoomed = false, liveMode = false, fixedWindow = false;
     double manualX = 0, manualY = 0;
+    double linked = qQNaN();
+    void publishTime();
     QSizeF savedTicks{0, 0};
     bool ticksPending = false;
     bool applyTickSpacing(double milliseconds, double value);
@@ -28,7 +31,14 @@ class Plot : public QQuickPaintedItem {
   public:
     explicit Plot(QQuickItem *parent = nullptr);
     static QColor traceColor(int index);
-    void setLines(QList<Trace> lines, bool relative = false, bool live = false, qint64 windowMs = 0);
+    void setLines(QList<Trace> lines, bool relative = false, bool live = false, qint64 windowMs = 0,
+                  QPair<qint64, qint64> timeSpan = {});
+    Q_INVOKABLE double timeAt(double x, double y) const;
+    double linkedTime() const { return linked; }
+    void followTime(double ms) {
+        linked = ms;
+        update();
+    }
     QRectF viewBounds() const { return bounds; }
     QRectF plotArea() const { return area; }
     QSizeF tickSpacing() const;
@@ -52,6 +62,7 @@ class Plot : public QQuickPaintedItem {
     void mouseMoveEvent(QMouseEvent *) override;
     void mousePressEvent(QMouseEvent *) override;
     void mouseReleaseEvent(QMouseEvent *) override;
+    void hoverEnterEvent(QHoverEvent *event) override { hoverMoveEvent(event); }
     void hoverLeaveEvent(QHoverEvent *) override;
     void hoverMoveEvent(QHoverEvent *) override;
     void mouseUngrabEvent() override;
@@ -59,6 +70,7 @@ class Plot : public QQuickPaintedItem {
     void mouseDoubleClickEvent(QMouseEvent *) override { resetView(); }
 
   signals:
+    void inspected(double ms);
     void ticksChanged(const QJsonObject &ticks);
 };
 } // namespace ps

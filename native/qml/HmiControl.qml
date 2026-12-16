@@ -15,7 +15,9 @@ ColumnLayout {
     readonly property bool paused: clock.state === "paused"
     readonly property bool done: clock.state === "finished"
     readonly property bool writes: !timerMode || !!tile.writeOnFinish
+    readonly property int totalSeconds: Math.max(1, Number(tile.seconds ?? 1))
     readonly property int secondsLeft: Math.max(0, Number(clock.seconds ?? tile.seconds ?? 0))
+    readonly property real timerRatio: done ? 1 : Math.max(0, Math.min(1, (totalSeconds - secondsLeft) / totalSeconds))
     Theme { id: skin }
     spacing: 6
 
@@ -29,7 +31,7 @@ ColumnLayout {
             font.family: "Consolas"
             font.pixelSize: 25
             font.weight: Font.DemiBold
-            color: control.accent
+            color: control.done ? skin.good : control.paused ? skin.warn : control.accent
             fontSizeMode: Text.HorizontalFit
             minimumPixelSize: 13
             Layout.fillWidth: true
@@ -48,8 +50,22 @@ ColumnLayout {
             }
         }
     }
+    Rectangle {
+        visible: control.timerMode
+        Layout.fillWidth: true
+        implicitHeight: 4
+        radius: 2
+        color: skin.dark ? "#2c2f36" : "#e6ebf2"
+        Rectangle {
+            height: parent.height
+            radius: 2
+            width: control.timerRatio > 0 ? Math.max(4, parent.width * control.timerRatio) : 0
+            color: control.done ? skin.good : control.paused ? skin.warn : control.accent
+        }
+    }
     RowLayout {
         Layout.fillWidth: true
+        spacing: 6
         Text {
             Layout.fillWidth: true
             Layout.minimumWidth: 0
@@ -59,13 +75,22 @@ ColumnLayout {
             font.pixelSize: 12
             elide: Text.ElideRight
         }
-        Text {
+        Rectangle {
             visible: control.writes
-            text: (control.timerMode ? "到点写入 " : "写入 ") + (control.tile.writeValue || "—")
-            textFormat: Text.PlainText
-            color: skin.text
-            font.pixelSize: 12
-            font.weight: Font.Medium
+            implicitHeight: 20; radius: 5
+            implicitWidth: writeTag.implicitWidth + 10
+            color: skin.inset
+            border.color: skin.strokeSubtle
+            Text {
+                id: writeTag
+                anchors.centerIn: parent
+                text: (control.timerMode ? "到点写入 " : "写入 ") + (control.tile.writeValue || "—")
+                textFormat: Text.PlainText
+                color: skin.text
+                font.family: "Consolas"
+                font.pixelSize: 11
+                font.weight: Font.Medium
+            }
         }
     }
     RowLayout {

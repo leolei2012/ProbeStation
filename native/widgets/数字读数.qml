@@ -2,9 +2,9 @@ import QtQuick
 
 Item {
     id: root
-    readonly property color muted: tileData.dark ? "#aab2bd" : "#626c78"
+    readonly property color muted: tileData.dark ? "#8c94a3" : "#647082"
     readonly property color ink: !tileData.valid ? muted : tileData.alarm
-                                 ? (tileData.dark ? "#ff827d" : "#c82a36") : tileData.accent
+                                 ? (tileData.dark ? "#f87171" : "#c82a36") : tileData.accent
     readonly property int size: Math.round(Math.max(16, Math.min(72, height * .60, width * .27)))
 
     TextMetrics {

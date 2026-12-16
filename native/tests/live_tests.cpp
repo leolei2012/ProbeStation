@@ -3,6 +3,7 @@
 #include "plot.h"
 #include "projectfiles.h"
 #include <QCheckBox>
+#include <QClipboard>
 #include <QComboBox>
 #include <QDialog>
 #include <QDialogButtonBox>
@@ -12,6 +13,9 @@
 #include <QPainter>
 #include <QPushButton>
 #include <QToolButton>
+#include <QStatusBar>
+#include <QScrollArea>
+#include <QScrollBar>
 #include <QLabel>
 #include <QQuickItem>
 #include <QQuickWidget>
@@ -298,6 +302,75 @@ class LiveTests : public QObject {
         QVERIFY(w.close());
     }
 
+    void copyPointName() {
+        if (QGuiApplication::platformName() != "offscreen")
+            QSKIP("Use the isolated offscreen clipboard");
+        QTemporaryDir tmp;
+        auto device = Device::example();
+        const QString label = "Boost 启停请求 (0 停止，1 启动)";
+        const QString longName = label + " · " + QString("扩展名称").repeated(18) + " <A&B>";
+        device.groups[0].points[1].name = label;
+        device.groups[0].points[2].name = longName;
+        QString error;
+        {
+            Config config;
+            QVERIFY(config.open(tmp.filePath("profiles.sqlite"), error));
+            QVERIFY2(config.save(device, error), qPrintable(error));
+        }
+        Window w(tmp.path());
+        QVERIFY2(w.initialize(error), qPrintable(error));
+        w.resize(1340, 680);
+        w.show();
+        auto *view = w.findChild<QQuickWidget *>("workbench");
+        auto *live = w.findChild<Live *>();
+        QVERIFY(view && live);
+        live->setPlotVisible(false);
+        auto item = [&](const QString &key) { return visualItem(view, key); };
+        QTRY_VERIFY(item("livePointName2") && item("livePointName3"));
+        auto *name = item("livePointName2");
+        auto *longLabel = item("livePointName3");
+        QTRY_COMPARE(name->property("text").toString(), label);
+        QVERIFY(longLabel->property("text").toString() != longName);
+        QVERIFY(name->property("readOnly").toBool());
+        const auto count = live->traceCount();
+        auto pos = [](QQuickItem *control, qreal x) {
+            return control->mapToScene(QPointF(x, control->height() / 2)).toPoint();
+        };
+        auto *clipboard = QGuiApplication::clipboard();
+        const auto width = QFontMetricsF(name->property("font").value<QFont>()).horizontalAdvance("Boost");
+        QTest::mousePress(view, Qt::LeftButton, {}, pos(name, 1));
+        QTest::mouseMove(view, pos(name, width / 2), 20);
+        QTest::mouseMove(view, pos(name, width), 20);
+        QTest::mouseRelease(view, Qt::LeftButton, {}, pos(name, width));
+        QTRY_COMPARE(name->property("selectedText").toString(), "Boost");
+        QTest::keyClick(view, Qt::Key_C, Qt::ControlModifier);
+        QCOMPARE(clipboard->text(), "Boost");
+        QCOMPARE(live->traceCount(), count);
+        if (qEnvironmentVariableIsSet("PS_SCREENSHOTS")) {
+            QTest::qWait(80);
+            QVERIFY(view->grabFramebuffer().save("point-name-selection.png"));
+        }
+        QTest::mouseClick(view, Qt::LeftButton, {}, pos(name, 18));
+        QTRY_COMPARE(live->traceCount(), count + 1);
+        QTest::qWait(QApplication::doubleClickInterval() + 30);
+        QTest::mouseClick(view, Qt::LeftButton, {}, pos(name, 18));
+        QTRY_COMPARE(live->traceCount(), count);
+
+        auto choose = [&](QQuickItem *cell, const QString &action) {
+            QTest::mouseClick(view, Qt::RightButton, {}, pos(cell, 16));
+            QTRY_VERIFY(item(action) && item(action)->isVisible());
+            auto *button = item(action);
+            QTest::mouseClick(view, Qt::LeftButton, {}, pos(button, button->width() / 2));
+        };
+        choose(longLabel, "liveMenuCopyName");
+        QCOMPARE(clipboard->text(), longName);
+        choose(name, "liveMenuCopyName");
+        QCOMPARE(clipboard->text(), label);
+        choose(name, "liveMenuCopyReading");
+        QVERIFY(clipboard->text().startsWith(label + "\t0x3001\t"));
+        QCOMPARE(live->traceCount(), count);
+    }
+
     void pointMenu() {
         QTemporaryDir tmp;
         QVERIFY(tmp.isValid());
@@ -367,6 +440,225 @@ class LiveTests : public QObject {
         w.action("toggle");
     }
 
+    void modbusStatusAndProjectRail() {
+        QTemporaryDir tmp;
+        QTcpServer peer;
+        QVERIFY(peer.listen(QHostAddress::LocalHost, 0));
+        auto device = Device::example();
+        device.name = "主站通信测试";
+        device.transport = "tcp";
+        device.port = peer.serverPort();
+        device.interval = 35;
+        device.timeout = 140;
+        device.connectRetry = 100;
+        device.autoResetFailThreshold = 3;
+        device.autoResetCooldown = 1;
+        mb::Memory memory(device);
+        int opened = 0;
+        bool reply = true;
+        connect(&peer, &QTcpServer::newConnection, &peer, [&] {
+            auto *s = peer.nextPendingConnection();
+            ++opened;
+            connect(s, &QTcpSocket::readyRead, s, [&, s, buffer = QByteArray()]() mutable {
+                buffer += s->readAll();
+                mb::Frame frame;
+                while (mb::take(buffer, false, true, frame) == mb::Result::Ok)
+                    if (reply) {
+                        frame.pdu = memory.answer(frame.pdu);
+                        s->write(mb::pack(frame, false));
+                    }
+            });
+        });
+        QString error;
+        {
+            Config config;
+            QVERIFY(config.open(tmp.filePath("profiles.sqlite"), error));
+            QVERIFY2(config.save(device, error), qPrintable(error));
+        }
+        Window w(tmp.path());
+        QVERIFY2(w.initialize(error), qPrintable(error));
+        w.resize(940, 620);
+        w.show();
+        auto *view = w.findChild<QQuickWidget *>("projectRail");
+        QVERIFY(view);
+        const auto id = QString::number(w.deviceId());
+        auto header = [&] { return visualItem(view, "projectHeader" + id); };
+        QTRY_VERIFY(header());
+        QPointer<QQuickItem> row = header();
+        QPointer<QQuickItem> dot = visualItem(view, "projectIndicator" + id);
+        QVERIFY(dot);
+        QSignalSpy resets(&w, &Window::devicesChanged);
+        const auto buttons = w.statusBar()->findChildren<QToolButton *>("footerItem");
+        auto part = [&](const QString &text) -> QToolButton * {
+            for (auto *button : buttons)
+                if (button->isVisible() && button->text().contains(text))
+                    return button;
+            return nullptr;
+        };
+        w.action("toggle");
+        QTRY_VERIFY(part("Modbus 正常") && part("TCP 已连接"));
+        QVERIFY(!w.hasFailure());
+        QVERIFY(dot);
+        const auto green = dot->property("color");
+        reply = false;
+        QTRY_VERIFY(w.hasFailure() && part("Modbus 无响应") && part("TCP 已连接"));
+        auto *workbench = w.findChild<QQuickWidget *>("workbench");
+        QVERIFY(workbench);
+        auto *group = visualItem(workbench, "liveHeader0");
+        auto *time = visualItem(workbench, "groupSampleTime0");
+        QVERIFY(group && time && !group->property("fresh").toBool());
+        QVERIFY(time->property("text").toString().startsWith("上次采样"));
+        auto *transport = part("TCP 已连接");
+        auto *protocol = part("Modbus 无响应");
+        QVERIFY(transport != protocol);
+        QVERIFY(transport->styleSheet() != protocol->styleSheet());
+        QVERIFY(protocol->toolTip().contains("运行状态 · 从站 1 / FC3 · 等待响应超时"));
+        QVERIFY(dot && dot->property("color") != green);
+        QSignalSpy flashes(dot, SIGNAL(colorChanged()));
+        QVERIFY(flashes.isValid());
+        if (qEnvironmentVariableIsSet("PS_SCREENSHOTS"))
+            QVERIFY(w.grab().save("health-timeout.png"));
+        // The port reopens twice. Neither a new connection nor a timeout may
+        // turn the row green, replace the delegate or clear the Modbus error.
+        QTRY_VERIFY(opened >= 3 && part("TCP 已连接"));
+        QVERIFY(w.hasFailure() && part("Modbus 无响应"));
+        QVERIFY(resets.isEmpty() && flashes.isEmpty());
+        QVERIFY(row && row == header() && dot);
+        for (auto *button : buttons)
+            if (button->isVisible())
+                QVERIFY(w.statusBar()->rect().contains(button->geometry()));
+        reply = true;
+        QTRY_VERIFY(!w.hasFailure() && part("Modbus 正常"));
+        QCOMPARE(dot->property("color"), green);
+        QVERIFY(group->property("fresh").toBool());
+        QVERIFY(time->property("text").toString().startsWith("更新"));
+        QCOMPARE(flashes.count(), 1);
+        w.action("toggle");
+        QTRY_VERIFY(!protocol->isVisible() && part("已停止"));
+        QVERIFY(resets.isEmpty() && row && row == header());
+    }
+
+    void groupFailureMenu() {
+        QTemporaryDir tmp;
+        QTcpServer peer;
+        QVERIFY(peer.listen(QHostAddress::LocalHost, 0));
+        auto d = Device::example();
+        d.transport = "tcp";
+        d.port = peer.serverPort();
+        d.timeout = 115;
+        d.interval = 50;
+        d.autoResetFailThreshold = 0;
+        d.groups.clear();
+        for (int unit = 1; unit <= 11; ++unit) {
+            Group group;
+            group.name = QString("分组 %1").arg(unit);
+            group.unit = unit;
+            group.start = 0x1000 + unit * 0x10;
+            group.count = unit == 11 ? 1 : 4;
+            Point point;
+            point.name = "转速";
+            point.address = group.start;
+            group.points << point;
+            d.groups << group;
+        }
+        d.groups[5].name = "06 运行监控 · 目标转速、斜率与功率";
+        d.groups[6].name = "07 运行监控 · 电流环与 PI";
+        d.groups[10].name = "11 Boost 设置";
+        mb::Memory memory(d);
+        QSet<int> failing{6, 7, 11};
+        connect(&peer, &QTcpServer::newConnection, &peer, [&] {
+            auto *s = peer.nextPendingConnection();
+            connect(s, &QTcpSocket::readyRead, s, [&, s, buffer = QByteArray()]() mutable {
+                buffer += s->readAll();
+                mb::Frame f;
+                while (mb::take(buffer, false, true, f) == mb::Result::Ok) {
+                    if (f.unit == 6 && failing.contains(f.unit))
+                        continue;
+                    f.pdu = failing.contains(f.unit) ? QByteArray::fromHex("8302") : memory.answer(f.pdu);
+                    s->write(mb::pack(f, false));
+                }
+            });
+        });
+        QString error;
+        {
+            Config config;
+            QVERIFY(config.open(tmp.filePath("profiles.sqlite"), error));
+            QVERIFY2(config.save(d, error), qPrintable(error));
+        }
+        Window w(tmp.path());
+        QVERIFY2(w.initialize(error), qPrintable(error));
+        w.resize(1160, 670);
+        w.show();
+        w.action("toggle");
+        auto *menu = w.findChild<QMenu *>("deviceCommands");
+        QVERIFY(menu);
+        const auto parts = w.statusBar()->findChildren<QToolButton *>("footerItem");
+        auto button = [&](const QString &text) -> QToolButton * {
+            for (auto *part : parts)
+                if (part->isVisible() && part->text().contains(text))
+                    return part;
+            return nullptr;
+        };
+        auto labels = [&](const QString &role) {
+            QStringList result;
+            for (auto *label : menu->findChildren<QLabel *>(role))
+                result << label->text();
+            return result;
+        };
+        QTRY_VERIFY(button("Modbus 异常 3/11 组"));
+        QTest::mouseClick(button("Modbus 异常"), Qt::LeftButton);
+        QTRY_VERIFY(menu->isVisible());
+        QSignalSpy closed(menu, &QMenu::aboutToHide);
+        const auto names = labels("failureName");
+        QCOMPARE(names, QStringList({d.groups[5].name, d.groups[6].name, d.groups[10].name}));
+        QCOMPARE(labels("failureReason"), QStringList({"等待响应超时", "Modbus 异常码 2", "Modbus 异常码 2"}));
+        QVERIFY(labels("secondary").join("\n").contains("从站 6   ·   FC03   ·   0x1060 – 0x1063"));
+        QVERIFY(labels("secondary").join("\n").contains("从站 11   ·   FC03   ·   0x10B0"));
+        auto *list = menu->findChild<QScrollArea *>("modbusFailures");
+        QVERIFY(list && list->isVisible());
+        auto *settings = menu->actions().at(menu->actions().size() - 2);
+        auto *diagnostics = menu->actions().last();
+        QCOMPARE(settings->text(), "通信设置…");
+        QCOMPARE(diagnostics->text(), "通信诊断");
+        QTRY_VERIFY(menu->rect().contains(menu->actionGeometry(diagnostics)));
+        QVERIFY(!list->verticalScrollBar()->isVisible());
+        if (qEnvironmentVariableIsSet("PS_SCREENSHOTS"))
+            QVERIFY(menu->grab().save("failure-menu.png"));
+
+        // Membership can change without changing the total number of failures.
+        failing = {2, 7, 11};
+        QTRY_COMPARE(labels("failureName"), QStringList({d.groups[1].name, d.groups[6].name, d.groups[10].name}));
+        for (int i = 1; i <= 11; ++i)
+            failing.insert(i);
+        QTRY_COMPARE(labels("failureName").size(), 11);
+        QTRY_VERIFY(list->verticalScrollBar()->isVisible());
+        QVERIFY(menu->rect().contains(menu->actionGeometry(diagnostics)));
+        if (qEnvironmentVariableIsSet("PS_SCREENSHOTS"))
+            QVERIFY(menu->grab().save("failure-many.png"));
+
+        failing = {11};
+        QTRY_COMPARE(labels("failureName"), QStringList({d.groups.last().name}));
+        QTRY_VERIFY(!list->verticalScrollBar()->isVisible());
+        QVERIFY(menu->rect().contains(menu->actionGeometry(diagnostics)));
+        if (qEnvironmentVariableIsSet("PS_SCREENSHOTS"))
+            QVERIFY(menu->grab().save("failure-one.png"));
+
+        failing.clear();
+        QTRY_VERIFY(button("Modbus 正常") && labels("failureName").isEmpty());
+        QCOMPARE(menu->actions(), QList<QAction *>({settings, diagnostics}));
+        QVERIFY(menu->isVisible() && closed.isEmpty());
+        failing = {7};
+        QTRY_COMPARE(labels("failureName"), QStringList({d.groups[6].name}));
+        QVERIFY(menu->rect().contains(menu->actionGeometry(diagnostics)));
+        QVERIFY(menu->isVisible() && closed.isEmpty());
+        QTest::keyClick(menu, Qt::Key_Escape);
+        QTRY_VERIFY(!menu->isVisible());
+        QTest::mouseClick(button("TCP 已连接"), Qt::LeftButton);
+        QTRY_VERIFY(menu->isVisible());
+        QCOMPARE(labels("failureName"), QStringList({d.groups[6].name}));
+        QTest::keyClick(menu, Qt::Key_Escape);
+    }
+
     void projectControls() {
         QTemporaryDir tmp;
         QVERIFY(tmp.isValid());
@@ -417,6 +709,72 @@ class LiveTests : public QObject {
         w.setProjectRunning(first, false);
         w.setProjectRunning(second, false);
         QVERIFY(!w.running());
+    }
+
+    void selectedPointFilter() {
+        QTemporaryDir dir;
+        Window w(dir.path());
+        QString error;
+        QVERIFY2(w.initialize(error), qPrintable(error));
+        w.resize(1100, 650);
+        w.show();
+        w.action("demo");
+        auto live = w.findChild<Live *>();
+        auto view = w.findChild<QQuickWidget *>("workbench");
+        auto menu = w.findChild<QAction *>("toggleOnlySelected");
+        QVERIFY(live && view && menu);
+        live->setPlotVisible(false);
+        auto item = [&](QString name) { return visualItem(view, name); };
+        QTRY_VERIFY(item("readings") && item("readings")->height() > 180);
+        auto click = [&](QString name) {
+            QTRY_VERIFY(item(name) && item(name)->isVisible() && item(name)->width() > 0);
+            QVERIFY(!view->grabFramebuffer().isNull());
+            auto control = item(name);
+            QVERIFY(control);
+            auto pos = control->mapToScene(control->boundingRect().center()).toPoint();
+            QVERIFY(view->rect().contains(pos));
+            QTest::mouseClick(view, Qt::LeftButton, Qt::NoModifier, pos);
+        };
+        auto snapshot = [&](QString name) {
+            if (qEnvironmentVariableIsSet("PS_SCREENSHOTS")) {
+                QTest::qWait(100);
+                QVERIFY(view->grabFramebuffer().save(name + ".png"));
+            }
+        };
+        QCOMPARE(live->rowCount(), 5);
+        QVERIFY(!menu->isChecked() && !live->onlySelected());
+        snapshot("live-unfiltered");
+        click("liveReading3");
+        QCOMPARE(live->traceCount(), 2);
+        click("onlySelected");
+        QVERIFY(live->onlySelected() && menu->isChecked());
+        QCOMPARE(live->rowCount(), 3);
+        QVERIFY(live->index(0).data(live->roleNames().key("groupDetail")).toString().contains("2/4"));
+        snapshot("live-selected");
+        live->setFilterText("0x3001");
+        QCOMPARE(live->rowCount(), 0);
+        live->setFilterText("0x3002");
+        QCOMPARE(live->rowCount(), 2);
+        QCOMPARE(live->index(1).data(live->roleNames().key("rowName")).toString(), "母线电压");
+        live->setFilterText({});
+        QCOMPARE(live->traceCount(), 2);
+        w.resize(800, 575);
+        snapshot("live-selected-narrow");
+        QTRY_VERIFY(item("liveReading1") && item("liveReading1")->property("plotted").toBool());
+        click("liveCurveCheck1");
+        QTRY_COMPARE(live->rowCount(), 2);
+        QCOMPARE(live->traceCount(), 1);
+        QCOMPARE(live->index(1).data(live->roleNames().key("curveIndex")).toInt(), 0);
+        live->clearCurves();
+        QCOMPARE(live->rowCount(), 0);
+        QVERIFY(live->onlySelected());
+        snapshot("live-selected-empty");
+        menu->trigger();
+        QVERIFY(!live->onlySelected() && !item("onlySelected")->property("checked").toBool());
+        QCOMPARE(live->rowCount(), 5);
+        QCOMPARE(live->traceCount(), 0);
+        w.action("toggle");
+        QVERIFY(w.close());
     }
 
     void observation() {
@@ -493,8 +851,21 @@ class LiveTests : public QObject {
         QCOMPARE(get(4, "displayText").toString(), "运行");
         QCOMPARE(get(4, "rawText").toString(), "1");
         QTRY_VERIFY_WITH_TIMEOUT(get(1, "flash").toBool(), 3000);
-        live->showAlarms();
+        live->toggleCurve(extra.key);
+        QVERIFY(click("onlySelected"));
+        QCOMPARE(live->rowCount(), 4);
+        QCOMPARE(get(3, "rowName").toString(), "备用值");
+        QVERIFY(click("onlyAlarms"));
         QCOMPARE(live->rowCount(), 2);
+        QCOMPARE(get(1, "rowName").toString(), "实际频率");
+        live->toggleCurve(device.groups[0].points[0].key);
+        QCOMPARE(live->rowCount(), 0);
+        QCOMPARE(live->alarmCount(), 1);
+        live->showAlarms();
+        QVERIFY(!live->onlySelected());
+        QCOMPARE(live->rowCount(), 2);
+        live->toggleCurve(extra.key);
+        live->toggleCurve(device.groups[0].points[0].key);
         live->pauseGroup(0, true);
         QCOMPARE(live->alarmCount(), 0);
         QCOMPARE(live->rowCount(), 0);

@@ -177,12 +177,29 @@ Popup {
                 onClicked: widgets.scan()
             }
             ActionButton {
-                text: "×"; compact: true; subtle: true; font.pixelSize: 18
+                id: closeEditorBtn
+                compact: true; subtle: true
+                implicitWidth: 28; implicitHeight: 28; horizontalPadding: 0
                 Accessible.name: "关闭"
                 onClicked: editor.close()
+                contentItem: Item {
+                    Canvas {
+                        anchors.centerIn: parent; width: 12; height: 12
+                        property color ink: closeEditorBtn.hovered ? skin.text : skin.muted
+                        onInkChanged: requestPaint()
+                        onPaint: {
+                            const ctx = getContext("2d"); ctx.reset()
+                            ctx.strokeStyle = ink; ctx.lineWidth = 1.6; ctx.lineCap = "round"
+                            ctx.beginPath()
+                            ctx.moveTo(2.5, 2.5); ctx.lineTo(9.5, 9.5)
+                            ctx.moveTo(9.5, 2.5); ctx.lineTo(2.5, 9.5)
+                            ctx.stroke()
+                        }
+                    }
+                }
             }
         }
-        Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: skin.stroke }
+        Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: skin.strokeSubtle }
         RowLayout {
             Layout.fillHeight: true
             Layout.fillWidth: true
@@ -210,7 +227,7 @@ Popup {
                     delegate: Column {
                         required property var modelData
                         required property int index
-                        width: library.width - 6
+                        width: library.width - (library.contentHeight > library.height ? 8 : 0)
                         LabelText {
                             visible: index === 0 || editor.types[index - 1]?.group !== modelData.group
                             text: modelData.group
@@ -238,12 +255,62 @@ Popup {
                                 }
                             }
                             contentItem: RowLayout {
-                                spacing: 6
-                                Text {
-                                    Layout.leftMargin: 9; Layout.preferredWidth: 16
-                                    horizontalAlignment: Text.AlignHCenter
-                                    color: typeButton.chosen ? skin.accent : skin.muted
-                                    font.pixelSize: 14; text: modelData.icon
+                                spacing: 8
+                                Canvas {
+                                    Layout.leftMargin: 10
+                                    Layout.preferredWidth: 14; Layout.preferredHeight: 14
+                                    property string kind: modelData.kind
+                                    property color ink: typeButton.chosen ? skin.accent : typeButton.hovered ? skin.text : skin.muted
+                                    onKindChanged: requestPaint()
+                                    onInkChanged: requestPaint()
+                                    onPaint: {
+                                        const ctx = getContext("2d"); ctx.reset()
+                                        ctx.strokeStyle = ink; ctx.fillStyle = ink
+                                        ctx.lineWidth = 1.35; ctx.lineCap = "round"; ctx.lineJoin = "round"
+                                        ctx.beginPath()
+                                        if (kind === "button") {
+                                            ctx.roundedRect(1.5, 3.5, 11, 7, 2.2, 2.2)
+                                            ctx.moveTo(5.5, 7); ctx.lineTo(8.5, 7)
+                                        } else if (kind === "timer") {
+                                            ctx.arc(7, 7.6, 4.8, 0, Math.PI * 2)
+                                            ctx.moveTo(7, 5); ctx.lineTo(7, 7.6); ctx.lineTo(9.2, 8.8)
+                                            ctx.moveTo(5.4, 1.5); ctx.lineTo(8.6, 1.5)
+                                        } else if (kind === "control") {
+                                            ctx.moveTo(2, 4.5); ctx.lineTo(12, 4.5)
+                                            ctx.moveTo(2, 9.5); ctx.lineTo(12, 9.5)
+                                            ctx.stroke()
+                                            ctx.beginPath(); ctx.arc(5.5, 4.5, 1.6, 0, Math.PI * 2); ctx.fill()
+                                            ctx.beginPath(); ctx.arc(9.2, 9.5, 1.6, 0, Math.PI * 2); ctx.fill()
+                                            return
+                                        } else if (kind === "qml") {
+                                            ctx.moveTo(7, 1.5); ctx.lineTo(12.2, 7); ctx.lineTo(7, 12.5); ctx.lineTo(1.8, 7); ctx.closePath()
+                                        } else if (kind === "value") {
+                                            ctx.moveTo(5, 2.2); ctx.lineTo(3.8, 11.8)
+                                            ctx.moveTo(10.2, 2.2); ctx.lineTo(9, 11.8)
+                                            ctx.moveTo(2.2, 5.2); ctx.lineTo(11.8, 5.2)
+                                            ctx.moveTo(1.8, 8.8); ctx.lineTo(11.4, 8.8)
+                                        } else if (kind === "gauge") {
+                                            ctx.arc(7, 9.2, 5.2, Math.PI, Math.PI * 2)
+                                            ctx.moveTo(7, 9.2); ctx.lineTo(10.2, 6)
+                                        } else if (kind === "level") {
+                                            ctx.roundedRect(4.5, 1.6, 5, 10.8, 1.5, 1.5)
+                                            ctx.stroke()
+                                            ctx.fillRect(5.7, 6.2, 2.6, 4.9)
+                                            return
+                                        } else if (kind === "status") {
+                                            ctx.arc(7, 7, 5, 0, Math.PI * 2)
+                                            ctx.stroke()
+                                            ctx.beginPath(); ctx.arc(7, 7, 2.2, 0, Math.PI * 2); ctx.fill()
+                                            return
+                                        } else if (kind === "trend") {
+                                            ctx.moveTo(1.5, 9.8); ctx.lineTo(4.8, 6.4); ctx.lineTo(7.4, 8.2); ctx.lineTo(12.4, 3.2)
+                                        } else {
+                                            ctx.moveTo(2.5, 3.5); ctx.lineTo(11.5, 3.5)
+                                            ctx.moveTo(2.5, 7); ctx.lineTo(11.5, 7)
+                                            ctx.moveTo(2.5, 10.5); ctx.lineTo(8.5, 10.5)
+                                        }
+                                        ctx.stroke()
+                                    }
                                 }
                                 Text {
                                     Layout.fillWidth: true; Layout.rightMargin: 6
@@ -387,6 +454,7 @@ Popup {
                                 color: skin.inset; border.color: noteField.activeFocus ? skin.accent : skin.stroke; radius: 8
                                 ScrollView {
                                     anchors.fill: parent; anchors.margins: 6; clip: true
+                                    ScrollBar.vertical: SlimScrollBar {}
                                     TextArea {
                                         id: noteField; objectName: "tileNote"; font.pixelSize: 13
                                         wrapMode: TextEdit.Wrap; textFormat: TextEdit.PlainText; color: skin.text
@@ -464,7 +532,7 @@ Popup {
                 }
             }
         }
-        Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: skin.stroke }
+        Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: skin.strokeSubtle }
         RowLayout {
             spacing: 9
             Text {

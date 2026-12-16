@@ -152,7 +152,7 @@ void Window::batchExport() {
     dialog.setWindowTitle("批量导出历史");
     dialog.resize(560, 420);
     auto layout = new QVBoxLayout(&dialog);
-    layout->addWidget(new QLabel("北京时间   " + clockText(r.from, true) + " → " + clockText(r.to, true)));
+    layout->addWidget(new QLabel("本地时间   " + clockText(r.from, true) + " → " + clockText(r.to, true)));
     auto options = new QListWidget;
     layout->addWidget(options);
     for (auto &d : devices) {

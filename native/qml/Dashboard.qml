@@ -285,7 +285,7 @@ Item {
                     }
                 }
 
-                // Drop target preview
+                // Drop target preview with sleek dashed outline
                 Rectangle {
                     id: dropHint
                     objectName: "boardDropHint"
@@ -297,10 +297,38 @@ Item {
                     height: target ? target.height : 0
                     radius: 12
                     color: skin.accentSoft
-                    border.color: skin.accent
-                    border.width: 2
-                    opacity: 0.8
+                    opacity: 0.9
                     z: -1
+                    Canvas {
+                        anchors.fill: parent
+                        property color strokeCol: skin.accent
+                        onStrokeColChanged: requestPaint()
+                        onWidthChanged: requestPaint()
+                        onHeightChanged: requestPaint()
+                        onPaint: {
+                            const ctx = getContext("2d"); ctx.reset()
+                            if (width < 12 || height < 12) return
+                            ctx.strokeStyle = strokeCol
+                            ctx.lineWidth = 1.6
+                            if (ctx.setLineDash) ctx.setLineDash([6, 4])
+                            ctx.beginPath()
+                            ctx.roundedRect(1.5, 1.5, width - 3, height - 3, 11, 11)
+                            ctx.stroke()
+                        }
+                    }
+                    Rectangle {
+                        anchors.centerIn: parent
+                        height: 24; radius: 12
+                        width: dropLbl.implicitWidth + 18
+                        color: skin.surface
+                        border.color: skin.accentStroke
+                        Text {
+                            id: dropLbl
+                            anchors.centerIn: parent
+                            text: "松开放置"
+                            color: skin.accent; font.pixelSize: 11; font.weight: Font.Medium
+                        }
+                    }
                 }
 
                 // Tiles

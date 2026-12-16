@@ -44,8 +44,9 @@ Plot::Plot(QQuickItem *parent) : QQuickPaintedItem(parent) {
 QString Plot::stamp(double x) const {
     if (!elapsed)
         return clockText(qRound64(x), bounds.width() >= dayMs);
-    qint64 ms = qMax<qint64>(0, qRound64(x));
-    return QString("+%1:%2:%3.%4")
+    const auto signedMs = qRound64(x);
+    const auto ms = qAbs(signedMs);
+    return (signedMs < 0 ? QStringLiteral("-") : QStringLiteral("+")) + QString("%1:%2:%3.%4")
         .arg(ms / 3600000, 2, 10, QChar('0'))
         .arg(ms / 60000 % 60, 2, 10, QChar('0'))
         .arg(ms / 1000 % 60, 2, 10, QChar('0'))
@@ -63,7 +64,19 @@ QColor Plot::traceColor(int index) {
     return QColor::fromHsvF(hue, index % 2 ? .53 : .78, index % 3 ? .95 : .79);
 }
 
-void Plot::setLines(QList<Trace> lines, bool relative, bool live, qint64 windowMs) {
+double Plot::timeAt(double x, double y) const {
+    if (area.isEmpty() || !area.contains(x, y))
+        return qQNaN();
+    return bounds.left() + (x - area.left()) * bounds.width() / area.width();
+}
+
+void Plot::setLines(QList<Trace> lines, bool relative, bool live, qint64 windowMs,
+                    QPair<qint64, qint64> timeSpan) {
+    comparison = timeSpan.second > timeSpan.first;
+    if (comparison) {
+        linked = qQNaN();
+        cursor = {-1, -1};
+    }
     if (lines.size() != curves.size())
         legendPage = 0;
     curves = std::move(lines);
@@ -96,7 +109,10 @@ void Plot::setLines(QList<Trace> lines, bool relative, bool live, qint64 windowM
     }
     fullView = {};
     if (qIsFinite(x0)) {
-        if (fixedWindow)
+        if (comparison) {
+            x0 = timeSpan.first;
+            x1 = timeSpan.second;
+        } else if (fixedWindow)
             x0 = x1 - double(windowMs);
         const double pad = padding(y0, y1);
         fullView = QRectF(x0, y0 - pad, qMax(1., x1 - x0), y1 - y0 + 2 * pad);
@@ -160,7 +176,7 @@ bool Plot::applyTickSpacing(double milliseconds, double value) {
         bounds.setWidth(milliseconds * xDivisions());
         bounds.moveLeft(liveMode && !zoomed ? fullView.right() - bounds.width()
                                             : center.x() - bounds.width() / 2);
-        if (elapsed && bounds.left() < 0)
+        if (elapsed && !comparison && bounds.left() < 0)
             bounds.moveLeft(0);
     } else if (manualX && !fixedWindow) {
         bounds.moveLeft(fullView.left());
@@ -326,14 +342,17 @@ void Plot::paint(QPainter *painter) {
         return QPointF(area.left() + (v.x() - bounds.left()) / bounds.width() * area.width(),
                        area.bottom() - (v.y() - bounds.top()) / bounds.height() * area.height());
     };
-    const bool hover = area.contains(cursor);
-    const double hovered = bounds.left() + (cursor.x() - area.left()) * bounds.width() / area.width();
+    // Read other experiment plots at the very same time, even when individually zoomed.
+    const bool following = qIsFinite(linked);
+    const double hovered = following ? linked : timeAt(cursor.x(), cursor.y());
+    const bool hover = qIsFinite(hovered) && hovered >= bounds.left() && hovered <= bounds.right();
+    const double marker = following ? point({hovered, 0}).x() : cursor.x();
     const auto readout = hover ? stamp(hovered) : QString();
     const double badgeWidth = qMin(width(), double(p.fontMetrics().horizontalAdvance(readout) + 24));
-    const QRectF badge(qBound(0., cursor.x() - badgeWidth / 2, width() - badgeWidth), area.bottom() + 4,
+    const QRectF badge(qBound(0., marker - badgeWidth / 2, width() - badgeWidth), area.bottom() + 4,
                        badgeWidth, 24);
 
-    // Index ticks from the clock (Beijing midnight) or zero elapsed time, never from the viewport.
+    // Index ticks from the clock (local midnight) or zero elapsed time, never from the viewport.
     auto step = tickSpacing();
     // A fixed live window can contain many more manual ticks than fit on screen.
     // Thin dense lines by a whole multiple and keep them aligned to the clock.
@@ -342,7 +361,7 @@ void Plot::paint(QPainter *painter) {
         xLimit = qMax(xLimit, int(area.width() / 12));
         step.setWidth(manualX * qMax(1., std::ceil(bounds.width() / (xLimit * manualX))));
     }
-    const double offset = elapsed ? 0 : 8 * 3600000;
+    const double offset = elapsed ? 0 : QDateTime::fromMSecsSinceEpoch(qRound64(bounds.left())).offsetFromUtc() * 1000.;
     const double xFirst = std::ceil((bounds.left() + offset) / step.width());
     double labelEnd = -1;
     for (int i = 0; i <= xLimit; ++i) {
@@ -350,7 +369,7 @@ void Plot::paint(QPainter *painter) {
         if (ms > bounds.right())
             break;
         const double x = area.left() + (ms - bounds.left()) * area.width() / bounds.width();
-        p.setPen(grid);
+        p.setPen(elapsed && ms == 0 ? muted : grid);
         p.drawLine(QPointF(x, area.top()), QPointF(x, area.bottom()));
         auto text = stamp(ms);
         if (qRound64(step.width()) % 1000 == 0)
@@ -434,14 +453,15 @@ void Plot::paint(QPainter *painter) {
         }
         p.drawPath(path);
         QString value = "—";
-        if (!l.points.isEmpty()) {
+        if (!l.points.isEmpty() && (!following || hover) && (!comparison || !hover ||
+            (hovered >= l.points.first().x() && hovered <= l.points.last().x()))) {
             auto it = std::lower_bound(l.points.cbegin(), l.points.cend(), hover ? hovered : fullView.right(),
                                        [](QPointF v, double x) { return v.x() < x; });
             if (it == l.points.cend() ||
                 (it != l.points.cbegin() && std::abs((it - 1)->x() - hovered) < std::abs(it->x() - hovered) &&
                  hover))
                 --it;
-            if (qIsFinite(it->y())) {
+            if (qIsFinite(it->y()) && (!comparison || !hover || qAbs(it->x() - hovered) <= gap)) {
                 value = QString::number(it->y(), 'g', 10);
                 if (!l.unit.isEmpty())
                     value += " " + l.unit;
@@ -475,7 +495,7 @@ void Plot::paint(QPainter *painter) {
     }
     if (hover) {
         p.setPen(QPen(muted, 1, Qt::DashLine));
-        p.drawLine(QPointF(cursor.x(), area.top()), QPointF(cursor.x(), area.bottom()));
+        p.drawLine(QPointF(marker, area.top()), QPointF(marker, area.bottom()));
         p.setPen(Qt::NoPen);
         p.setBrush(fg);
         p.drawRoundedRect(badge, 6, 6);
@@ -502,7 +522,7 @@ void Plot::panTo(QPointF position) {
     const double dx = qMin(bounds.width(), fullView.width()) * .05;
     const double dy = qMin(bounds.height(), fullView.height()) * .05;
     bounds.moveLeft(qBound(fullView.left() + dx - bounds.width(), bounds.left(), fullView.right() - dx));
-    if (elapsed && bounds.left() < 0)
+    if (elapsed && !comparison && bounds.left() < 0)
         bounds.moveLeft(0);
     bounds.moveTop(qBound(fullView.top() + dy - bounds.height(), bounds.top(), fullView.bottom() - dy));
     zoomed = true;
@@ -514,10 +534,17 @@ void Plot::endDrag() {
     setCursor(Qt::CrossCursor);
     setKeepMouseGrab(false);
 }
+void Plot::publishTime() {
+    if (!comparison)
+        return;
+    linked = qQNaN();
+    emit inspected(timeAt(cursor.x(), cursor.y()));
+}
 void Plot::mouseMoveEvent(QMouseEvent *e) {
     cursor = e->position();
     if (drag == Drag::Pan)
         panTo(cursor);
+    publishTime();
     update();
 }
 void Plot::turnLegendPage(int direction) {
@@ -526,6 +553,7 @@ void Plot::turnLegendPage(int direction) {
 }
 void Plot::hoverMoveEvent(QHoverEvent *e) {
     cursor = e->position();
+    publishTime();
     setCursor(previousPage.contains(cursor) || nextPage.contains(cursor) ? Qt::PointingHandCursor
                                                                          : Qt::CrossCursor);
     update();
@@ -536,6 +564,7 @@ void Plot::mouseUngrabEvent() {
 }
 void Plot::hoverLeaveEvent(QHoverEvent *) {
     cursor = {-1, -1};
+    publishTime();
     update();
 }
 void Plot::mousePressEvent(QMouseEvent *e) {
@@ -580,6 +609,7 @@ void Plot::mouseReleaseEvent(QMouseEvent *e) {
         }
     }
     endDrag();
+    publishTime();
     update();
 }
 void Plot::wheelEvent(QWheelEvent *e) {
@@ -608,7 +638,7 @@ void Plot::wheelEvent(QWheelEvent *e) {
         manualX = 0;
         const double w = qBound(1., bounds.width() * factor, 1e13);
         bounds.moveLeft(bounds.left() + (bounds.width() - w) * (pos.x() - area.left()) / area.width());
-        if (elapsed && bounds.left() < 0)
+        if (elapsed && !comparison && bounds.left() < 0)
             bounds.moveLeft(0);
         bounds.setWidth(w);
     }
@@ -621,6 +651,7 @@ void Plot::wheelEvent(QWheelEvent *e) {
         }
     }
     zoomed = true;
+    publishTime();
     update();
 }
 } // namespace ps

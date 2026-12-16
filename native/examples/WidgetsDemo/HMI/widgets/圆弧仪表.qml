@@ -5,9 +5,9 @@ Item {
     readonly property bool ranged: tileData.maximum > tileData.minimum
     readonly property real ratio: !tileData.valid || !ranged ? -1
         : Math.max(0, Math.min(1, (tileData.value - tileData.minimum) / (tileData.maximum - tileData.minimum)))
-    readonly property color muted: tileData.dark ? "#aab2bd" : "#626c78"
+    readonly property color muted: tileData.dark ? "#8c94a3" : "#647082"
     readonly property color ink: !tileData.valid ? muted : tileData.alarm
-                                 ? (tileData.dark ? "#ff827d" : "#c82a36") : tileData.accent
+                                 ? (tileData.dark ? "#f87171" : "#c82a36") : tileData.accent
     readonly property real radius: Math.max(1, Math.min((width - 16) / 2, height - 23))
     readonly property real baselineY: Math.round((height + radius - 10) / 2)
 
@@ -15,7 +15,7 @@ Item {
         anchors.fill: parent
         property real progress: root.ratio
         property color ink: root.ink
-        property color track: tileData.dark ? "#3c434c" : "#dce3eb"
+        property color track: tileData.dark ? "#2e3139" : "#e5eaf2"
         onProgressChanged: requestPaint()
         onInkChanged: requestPaint()
         onTrackChanged: requestPaint()
@@ -37,15 +37,28 @@ Item {
             ctx.arc(0, 0, r, start, 2 * Math.PI)
             ctx.stroke()
             if (progress > 0) {
+                ctx.lineWidth = line + 5
+                ctx.strokeStyle = Qt.rgba(ink.r, ink.g, ink.b, 0.18)
+                ctx.beginPath()
+                ctx.arc(0, 0, r, start, end)
+                ctx.stroke()
+
+                ctx.lineWidth = line
                 ctx.strokeStyle = ink
                 ctx.beginPath()
                 ctx.arc(0, 0, r, start, end)
                 ctx.stroke()
             }
             if (progress >= 0) {
-                ctx.fillStyle = ink
+                const kx = r * Math.cos(end)
+                const ky = r * Math.sin(end)
+                ctx.fillStyle = Qt.rgba(ink.r, ink.g, ink.b, 0.34)
                 ctx.beginPath()
-                ctx.arc(r * Math.cos(end), r * Math.sin(end), line * .75, 0, 2 * Math.PI)
+                ctx.arc(kx, ky, line * .95, 0, 2 * Math.PI)
+                ctx.fill()
+                ctx.fillStyle = "#ffffff"
+                ctx.beginPath()
+                ctx.arc(kx, ky, line * .36, 0, 2 * Math.PI)
                 ctx.fill()
             }
             const marks = r > 63 ? 20 : 10

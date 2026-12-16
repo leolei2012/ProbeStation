@@ -157,6 +157,8 @@ MCP 在 `initialize` 的 `instructions` 中给出使用提示。完整指南随�
 | `/alarms`、`/alarms/:rule_id` | GET 规则列表或详情。PATCH、DELETE 指定规则并提交 expected_context |
 | `/registers/:register_id/alarms` | GET 当前规则与版本。POST 传 expected_context、operator、threshold，可加 message，按解码后的原始值判断 |
 
+对正在运行的 RTU、TCP 主站，`get_device_health` 和 `GET /devices/:device_id/health` 分开返回端口状态 `transport_status`、是否已打开或连接 `transport_ready`、协议状态 `modbus_status`、出错组数 `failed_groups` 和启用组数 `enabled_groups`。端口已打开时仍可能有 Modbus 超时，`status` 包含具体失败组及原因。
+
 连接字段包括 `transport`（tcp、rtu、demo）、`mode`（master、slave）、`ip`、`port`、`serial_path`、`baud_rate`、`parity`、`stop`、`bits`、`slave_id`、`timeout`。主站配置 `poll_interval_ms`、`pollMode`（cycle、step）、`frameGap`、`readRetries`、`retryDelay`、`connectRetry`、`autoResetFailThreshold`、`autoResetCooldown` 和 `readbackAfterWrite`。时长按毫秒，分组 interval=0 继承设备周期，priority 从 1 到 3 依次降低。修改配置前停止目标设备。版本冲突需重新读取并核对变更。分组变动和点位类型、换算信息变动后需重新查询标识。
 
 ### 读写与诊断
@@ -169,7 +171,7 @@ MCP 在 `initialize` 的 `instructions` 中给出使用提示。完整指南随�
 
 ## 历史、实验与备份
 
-时段以 device_id、start、end 指定，起点包含，终点不含。使用 Unix 毫秒或带时区 ISO 时间。无时区时按北京时间。跨页读取请选定已结束且不会被清理的时段。
+时段以 device_id、start、end 指定，起点包含，终点不含。使用 Unix 毫秒或带时区 ISO 时间。无时区时按运行 ProbeStation 的电脑的系统时区解析。明确带有时区偏移或 Z 的时间按该时刻解析。历史导出的 CSV 和 Excel 中，`local_time` 为采样时的系统本地时间，末列 `timestamp_ms` 为 UTC 毫秒。跨页读取请选定已结束且不会被清理的时段。
 
 | 路径 | 用途 |
 |---|---|

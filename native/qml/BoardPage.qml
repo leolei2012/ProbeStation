@@ -46,7 +46,16 @@ Item {
                     font.pixelSize: 13
                     font.weight: Font.Medium
                 }
-                Image { source: "qrc:/icons/chevron-down.xpm"; sourceSize: Qt.size(10, 6) }
+                Canvas {
+                    Layout.preferredWidth: 10; Layout.preferredHeight: 10
+                    property color ink: switcher.hovered ? skin.accent : skin.muted
+                    onInkChanged: requestPaint()
+                    onPaint: {
+                        const ctx = getContext("2d"); ctx.reset()
+                        ctx.strokeStyle = ink; ctx.lineWidth = 1.5; ctx.lineCap = "round"; ctx.lineJoin = "round"
+                        ctx.beginPath(); ctx.moveTo(1.5, 3.5); ctx.lineTo(5, 6.8); ctx.lineTo(8.5, 3.5); ctx.stroke()
+                    }
+                }
             }
             onClicked: station.showHmiSwitcher(mapToItem(null, 0, height + 4))
         }

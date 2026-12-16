@@ -234,6 +234,93 @@ class CurveTools final : public QWidget {
     }
 };
 
+// Keep the two commands anchored above the footer as groups fail or recover.
+// A scrollable widget keeps many failures from pushing either command off screen.
+class DeviceMenu final : public QMenu {
+    QWidgetAction *issues = new QWidgetAction(this);
+    QAction *separator = new QAction(this);
+    QScrollArea *scroll = new QScrollArea;
+    QList<MasterHealth::GroupFailure> listed;
+    int enabled = 0;
+
+  public:
+    explicit DeviceMenu(QWidget *parent) : QMenu(parent) {
+        setObjectName("deviceCommands");
+        separator->setSeparator(true);
+        scroll->setObjectName("modbusFailures");
+        scroll->setFocusPolicy(Qt::NoFocus);
+        scroll->setFrameShape(QFrame::NoFrame);
+        scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+        scroll->setBackgroundRole(QPalette::Base);
+        issues->setDefaultWidget(scroll);
+    }
+
+    void showFailures(const MasterHealth::Status &status) {
+        if (listed == status.groupFailures && (listed.isEmpty() || enabled == status.enabled))
+            return;
+        const QPoint bottom = geometry().bottomLeft();
+        const int offset = scroll->verticalScrollBar()->value();
+        listed = status.groupFailures;
+        enabled = status.enabled;
+        if (listed.isEmpty()) {
+            removeAction(issues);
+            removeAction(separator);
+            delete scroll->takeWidget();
+        } else {
+            auto *body = new QWidget;
+            body->setBackgroundRole(QPalette::Base);
+            auto *rows = new QGridLayout(body);
+            rows->setContentsMargins(12, 8, 6, 10);
+            rows->setHorizontalSpacing(14);
+            rows->setVerticalSpacing(2);
+            rows->setColumnStretch(0, 1);
+            auto label = [body](const QString &text, const char *style) {
+                auto *item = new QLabel(body);
+                item->setObjectName(style);
+                item->setTextFormat(Qt::PlainText);
+                item->setText(text);
+                return item;
+            };
+            const auto title = QString("异常分组  %1 / %2").arg(listed.size()).arg(enabled);
+            rows->addWidget(label(title, "secondary"), 0, 0, 1, 2);
+            int row = 1;
+            for (const auto &issue : std::as_const(listed)) {
+                rows->setRowMinimumHeight(row++, 6);
+                auto *name = label(issue.name, "failureName");
+                name->setWordWrap(true);
+                rows->addWidget(name, row, 0);
+                rows->addWidget(label(issue.reason, "failureReason"), row++, 1, Qt::AlignRight | Qt::AlignTop);
+                const auto address = issue.count == 1 ? hex(issue.start)
+                                                      : hex(issue.start) + " – " + hex(issue.start + issue.count - 1);
+                const auto detail = QString("从站 %1   ·   FC%2   ·   %3")
+                                        .arg(issue.unit)
+                                        .arg(issue.fc, 2, 10, QLatin1Char('0'))
+                                        .arg(address);
+                rows->addWidget(label(detail, "secondary"), row++, 0, 1, 2);
+            }
+            body->ensurePolished();
+            const int width = qMax(410, fontMetrics().horizontalAdvance("分") * 31);
+            const int contentWidth = width - scroll->verticalScrollBar()->sizeHint().width();
+            body->setFixedSize(contentWidth, rows->heightForWidth(contentWidth));
+            scroll->setFixedSize(width, qMin(body->height(), 310));
+            scroll->setWidget(body);
+            scroll->verticalScrollBar()->setValue(isVisible() ? offset : 0);
+            issues->setText(title);
+            if (!actions().contains(issues)) {
+                auto *first = actions().first();
+                insertAction(first, issues);
+                insertAction(first, separator);
+            }
+        }
+        if (isVisible()) {
+            const QSize size = sizeHint();
+            const QRect area = screen()->availableGeometry();
+            setGeometry(qMin(bottom.x(), area.right() - size.width() + 1),
+                        qMax(area.top(), bottom.y() - size.height() + 1), size.width(), size.height());
+        }
+    }
+};
+
 // Keep the page and role readable when a long device name or endpoint meets a narrow window.
 class ContextButton final : public QToolButton {
   public:
@@ -254,6 +341,8 @@ class ContextButton final : public QToolButton {
     void paintEvent(QPaintEvent *) override {
         QStyleOptionToolButton option;
         initStyleOption(&option);
+        // These actions belong to the right-click menu. Left click toggles the project rail.
+        option.features.setFlag(QStyleOptionToolButton::HasMenu, false);
         QStylePainter painter(this);
         const auto fm = option.fontMetrics;
         const int space = qMax(0, width() - 24);
@@ -323,6 +412,7 @@ Window::Window(QString path) : root(std::move(path)) {
         if (saving && failedBatches.isEmpty()) {
             RuntimeLog::event("history.slow");
             persistence->setText("历史保存中…");
+            persistence->show();
         }
     });
     connect(&redraw, &QTimer::timeout, this, [this] {
@@ -351,6 +441,7 @@ Window::~Window() {
     if (panels)
         panels->detach();
     // The side and bottom views share the workbench's QQmlEngine.
+    delete experimentDock;
     delete historyDock;
     delete curveDock;
     delete railDock;
@@ -414,6 +505,9 @@ bool Window::loadQuick(QString &error) {
     auto navigation = new QQuickWidget(surface->engine(), railDock);
     auto plot = new QQuickWidget(surface->engine(), curveDock);
     auto historyPlot = new QQuickWidget(surface->engine(), historyDock);
+    auto experimentPlot = new QQuickWidget(surface->engine(), experimentDock);
+    experimentDock->setWidget(experimentPlot);
+    experimentPlot->setMinimumSize(420, 228);
     railDock->setWidget(navigation);
     curveDock->setWidget(plot);
     plot->setMinimumHeight(128);
@@ -421,17 +515,19 @@ bool Window::loadQuick(QString &error) {
     historyPlot->setMinimumHeight(128);
     if (!load(surface, "workbench", "Main.qml") || !load(navigation, "projectRail", "ProjectRail.qml") ||
         !load(plot, "liveCurveView", "LiveCurve.qml") ||
-        !load(historyPlot, "historyCurveView", "HistoryCurve.qml"))
+        !load(historyPlot, "historyCurveView", "HistoryCurve.qml") ||
+        !load(experimentPlot, "experimentCurveView", "ExperimentCurve.qml"))
         return false;
 
     QSettings layout(root + "/layout.ini", QSettings::IniFormat);
+    experimentDockSized = layout.value("experimentDockSized", false).toBool();
     historyDockSized = layout.value("historyDockSized", false).toBool();
     restoreState(layout.value("docks").toByteArray());
     defaultWorkspace = workspaceView();
     workspaceTimer.setSingleShot(true);
     workspaceTimer.setInterval(200);
     connect(&workspaceTimer, &QTimer::timeout, this, &Window::saveWorkspace);
-    for (auto dock : {logDock, aiDock, curveDock, historyDock}) {
+    for (auto dock : {logDock, aiDock, curveDock, historyDock, experimentDock}) {
         connect(dock, &QDockWidget::topLevelChanged, this, &Window::scheduleWorkspace);
         connect(dock, &QDockWidget::dockLocationChanged, this, &Window::scheduleWorkspace);
     }
@@ -454,6 +550,8 @@ bool Window::loadQuick(QString &error) {
     connect(this, &Window::presentationChanged, this, &Window::syncWorkspaceDocks);
     connect(liveData, &Live::plotVisibleChanged, this, &Window::syncWorkspaceDocks);
     connect(archive, &Archive::plotVisibleChanged, this, &Window::syncWorkspaceDocks);
+    connect(archive, &Archive::comparisonVisibleChanged, this, &Window::syncWorkspaceDocks);
+    connect(archive, &Archive::recordsChanged, this, &Window::syncWorkspaceDocks);
     return true;
 }
 void Window::theme(bool night) {
@@ -480,7 +578,8 @@ void Window::theme(bool night) {
     qApp->setStyleSheet(QString(R"(
         QWidget { font-family:"Microsoft YaHei UI","Segoe UI"; font-size:13px; }
         QMainWindow::separator { width:5px; height:5px; background:%1; }
-        QLabel#dockTitle { font-weight:600; }
+        QLabel#dockTitle, QLabel#failureName { font-weight:600; }
+        QLabel#failureReason { color:%7; font-size:12px; }
         QLabel#curveCount, QLabel#historyCurveCount { color:%4; background:%2; border:1px solid %3; border-radius:8px; padding:1px 7px; font-size:11px; }
         QLabel#curveHint { color:%4; font-size:11px; }
         QWidget#curveTools QToolButton { color:%4; background:transparent; border:1px solid transparent; padding:4px 8px; border-radius:6px; font-size:12px; }
@@ -521,15 +620,11 @@ void Window::theme(bool night) {
         QMenu::item { padding:7px 24px; } QMenu::item:selected { background:%5; }
     )")
                             .arg(bg.name(), base.name(), night ? "#393939" : "#dce0e6",
-                                 night ? "#b0b0b0" : "#596575", night ? "#343434" : "#ebeff4", fg.name()));
-    // Keep the permanent items anchored even when a clock or alarm count changes.
-    auto reserve = [](QToolButton *part, const QString &text) {
-        part->ensurePolished();
-        part->setMinimumWidth(part->fontMetrics().horizontalAdvance(text) + 30);
-    };
-    reserve(sampleStatus, "采样  88:88:88");
-    reserve(warningStatus, "告警  888");
-    reserve(persistence, "历史已保存 · 88:88:88");
+                                 night ? "#b0b0b0" : "#596575", night ? "#343434" : "#ebeff4", fg.name(),
+                                 night ? "#ff7771" : "#b42318"));
+    // Reserve room for changing alarm counts without shifting the other buttons.
+    warningStatus->ensurePolished();
+    warningStatus->setMinimumWidth(warningStatus->fontMetrics().horizontalAdvance("告警  888") + 30);
     for (auto view : findChildren<QQuickWidget *>()) {
         view->setClearColor(bg);
         if (auto rootItem = view->rootObject())
@@ -733,7 +828,7 @@ void Window::build() {
         if (!selected || latest.value(selected).isEmpty())
             return QString();
         QString text = "设备 " + devices.value(selected).name + " #" + QString::number(selected) + " · " +
-                       states.value(selected, "停止") + " · 北京时间";
+                       states.value(selected, "停止") + " · 本地时间";
         for (const auto &r : std::as_const(latest[selected])) {
             text += "\n" + clockText(r.time, true) + "  S" + QString::number(r.unit) + " FC" +
                     QString::number(r.fc) + " " + hex(r.address) + "  " + r.name + "  原始值 " + r.raw +
@@ -760,6 +855,8 @@ void Window::build() {
             curveDock->setFloating(false);
             historyDock->setFloating(false);
             historyDockSized = false;
+            experimentDock->setFloating(false);
+            experimentDockSized = false;
         }
         setSideWidth(228);
         setSidebar(true);
@@ -804,31 +901,45 @@ void Window::build() {
     contextStatus->setCursor(Qt::PointingHandCursor);
     footer->addWidget(contextStatus);
     connect(contextStatus, &QToolButton::clicked, this, &Window::toggleProjectNavigation);
+    contextStatus->setContextMenuPolicy(Qt::ActionsContextMenu);
+    contextStatus->addAction("历史数据", this, [this] { go(2); });
+    contextStatus->addAction("数据管理", this, [this] { go(4); });
     connect(this, &Window::pageChanged, this, &Window::refreshFooter);
     connect(this, &Window::selectionChanged, footer, &QStatusBar::clearMessage);
     connect(this, &Window::pageChanged, footer, &QStatusBar::clearMessage);
     connect(projects, &Projects::changed, this, &Window::refreshFooter);
     linkStatus = part("●  未选择设备", "设备操作");
-    sampleStatus = part("采样  —", "打开历史数据");
+    protocolStatus = part({}, "Modbus 通信诊断");
+    protocolStatus->hide();
     warningStatus = part("告警  0", "查看实时告警");
     connect(footer, &QStatusBar::messageChanged, this,
             [this](const QString &message) { contextStatus->setVisible(selected && message.isEmpty()); });
-    persistence = part("存储已就绪", "打开数据管理");
+    persistence = part({}, "打开数据管理");
+    persistence->hide();
     networkStatus = part("REST · MCP  关闭", "配置 REST、WebSocket 和 MCP 服务");
-    auto commands = new QMenu(linkStatus);
-    commands->setObjectName("deviceCommands");
+    auto commands = new DeviceMenu(linkStatus);
     auto edit = commands->addAction("通信设置…", this,
                                     [this] { action(isArchived() ? "archive" : "communication"); });
     commands->addAction("通信诊断", this, [this] {
         logDock->show();
         logDock->raise();
     });
-    connect(linkStatus, &QToolButton::clicked, this, [this, commands, edit] {
-        edit->setText(isArchived() ? "恢复工程" : "通信设置…");
-        edit->setEnabled(selected && !busy);
-        commands->popup(linkStatus->mapToGlobal(QPoint(0, -commands->sizeHint().height() - 3)));
+    const auto syncFailures = [this, commands] {
+        auto *channel = connections.value(selected);
+        commands->showFailures(channel ? channel->masterStatus() : MasterHealth::Status{});
+    };
+    connect(this, &Window::selectionChanged, commands, &QMenu::close);
+    connect(this, &Window::stateChanged, commands, [commands, syncFailures] {
+        if (commands->isVisible())
+            syncFailures();
     });
-    connect(sampleStatus, &QToolButton::clicked, this, [this] { go(2); });
+    for (auto *button : {linkStatus, protocolStatus})
+        connect(button, &QToolButton::clicked, this, [this, commands, edit, button, syncFailures] {
+            syncFailures();
+            edit->setText(isArchived() ? "恢复工程" : "通信设置…");
+            edit->setEnabled(selected && !busy);
+            commands->popup(button->mapToGlobal(QPoint(0, -commands->sizeHint().height() - 3)));
+        });
     connect(warningStatus, &QToolButton::clicked, this, [this] {
         if (selected) {
             go(0);
@@ -893,7 +1004,8 @@ void Window::buildWorkspaceDocks() {
 
     curveDock = createPanelDock(this, "实时曲线", "liveCurveDock", tools);
     historyDock = createPanelDock(this, "历史趋势曲线", "historyCurveDock", historyTools);
-    for (auto dock : {curveDock, historyDock}) {
+    experimentDock = createPanelDock(this, "实验曲线", "experimentCurveDock");
+    for (auto dock : {curveDock, historyDock, experimentDock}) {
         dock->setAllowedAreas(Qt::BottomDockWidgetArea);
         dock->toggleViewAction()->setVisible(false);
         dock->installEventFilter(this);
@@ -904,7 +1016,9 @@ void Window::buildWorkspaceDocks() {
     }
     addDockWidget(Qt::BottomDockWidgetArea, curveDock);
     splitDockWidget(curveDock, historyDock, Qt::Vertical);
-    splitDockWidget(historyDock, logDock, Qt::Vertical);
+    splitDockWidget(historyDock, experimentDock, Qt::Vertical);
+    splitDockWidget(experimentDock, logDock, Qt::Vertical);
+    experimentDock->hide();
     curveDock->hide();
     historyDock->hide();
     logDock->hide();
@@ -923,6 +1037,7 @@ QJsonObject Window::workspaceView() const {
     return {{"sidebar", rail},
             {"sidebarWidth", railWidth},
             {"historyDockSized", historyDockSized},
+            {"experimentDockSized", experimentDockSized},
             {"pauseDiagnostics", pause->isChecked()},
             {"pollStats", statsButton->isChecked()},
             {"docks", QString::fromLatin1(saveState().toBase64())}};
@@ -947,6 +1062,7 @@ void Window::restoreWorkspace() {
     setCorner(Qt::BottomLeftCorner, Qt::LeftDockWidgetArea);
     setCorner(Qt::TopLeftCorner, Qt::LeftDockWidgetArea);
     historyDockSized = state["historyDockSized"].toBool();
+    experimentDockSized = state["experimentDockSized"].toBool();
     setSidebar(state["sidebar"].toBool(true));
     setSideWidth(state["sidebarWidth"].toInt(228));
     pause->setChecked(state["pauseDiagnostics"].toBool());
@@ -960,13 +1076,20 @@ void Window::syncWorkspaceDocks() {
         enlargeCurve->setChecked(false);
     // The history query controls wrap on narrow screens. Reserve space for the table below them.
     const int minimum = page == 2 ? 300 : (page == 0 && !normalCurveHeight ? liveTableMinimum : 0);
-    surface->setMinimumHeight(minimum);
+    surface->setMinimumHeight(page == 3 ? 172 : minimum);
     curveDock->setVisible(showCurve);
     const bool showHistory = selected && page == 2 && archive->plotVisible() && !isFullScreen();
     historyDock->setVisible(showHistory);
     if (showHistory && !historyDockSized && !historyDock->isFloating()) {
         resizeDocks({historyDock}, {qBound(170, height() / 3, 320)}, Qt::Vertical);
         historyDockSized = true;
+    }
+    const bool showExperiments = selected && page == 3 && archive->selectedRecord() >= 0 &&
+                                 archive->comparisonVisible() && !isFullScreen();
+    experimentDock->setVisible(showExperiments);
+    if (showExperiments && !experimentDockSized && !experimentDock->isFloating()) {
+        resizeDocks({experimentDock}, {qMax(255, height() * 3 / 5)}, Qt::Vertical);
+        experimentDockSized = true;
     }
     if (showRail && railDock->isHidden()) {
         const int width = railWidth;
@@ -1001,9 +1124,11 @@ bool Window::eventFilter(QObject *watched, QEvent *event) {
     // tray hiding and automatic first-show sizing do not constitute user edits.
     if ((event->type() == QEvent::Resize || event->type() == QEvent::Move) &&
         (QApplication::mouseButtons() & Qt::LeftButton) &&
-        (watched == curveDock || watched == historyDock || watched == logDock ||
+        (watched == curveDock || watched == historyDock || watched == experimentDock || watched == logDock ||
          watched == aiDock || watched == railDock))
         scheduleWorkspace();
+    if (!closing && watched == experimentDock && event->type() == QEvent::Close)
+        archive->setComparisonVisible(false);
     if (!closing && (watched == curveDock || watched == historyDock)) {
         auto dock = static_cast<QDockWidget *>(watched);
         if (event->type() == QEvent::Close) {
@@ -1045,21 +1170,24 @@ void Window::buildViewMenu() {
     curve->setObjectName("toggleLivePlot");
     auto raw = viewMenu->addAction("曲线使用原始值", liveData, &Live::setUseRaw);
     auto alarms = viewMenu->addAction("仅显示告警点位", liveData, &Live::setOnlyAlarms);
+    auto selectedPoints = viewMenu->addAction("仅显示已选点位", liveData, &Live::setOnlySelected);
+    selectedPoints->setObjectName("toggleOnlySelected");
     auto fold = viewMenu->addAction("折叠全部分组", this, [this] { liveData->foldAll(!liveData->allFolded()); });
-    for (auto item : {curve, raw, alarms})
+    for (auto item : {curve, raw, alarms, selectedPoints})
         item->setCheckable(true);
-    auto syncLive = [this, curve, raw, alarms, fold] {
+    auto syncLive = [this, curve, raw, alarms, selectedPoints, fold] {
         curve->setChecked(liveData->plotVisible());
         raw->setEnabled(liveData->plotVisible());
         raw->setChecked(liveData->useRaw());
         alarms->setChecked(liveData->onlyAlarms());
+        selectedPoints->setChecked(liveData->onlySelected());
         fold->setText(liveData->allFolded() ? "展开全部分组" : "折叠全部分组");
     };
     connect(liveData, &Live::plotVisibleChanged, viewMenu, syncLive);
     connect(liveData, &Live::curvesChanged, viewMenu, syncLive);
     connect(liveData, &Live::filterChanged, viewMenu, syncLive);
     connect(liveData, &Live::foldChanged, viewMenu, syncLive);
-    onPage(0, {curve, raw, alarms, fold});
+    onPage(0, {curve, raw, alarms, selectedPoints, fold});
 
     auto historyCurve = viewMenu->addAction("历史趋势曲线", archive, &Archive::setPlotVisible);
     historyCurve->setObjectName("toggleHistoryPlot");
@@ -1077,10 +1205,20 @@ void Window::buildViewMenu() {
     syncHistory();
     onPage(2, {historyCurve, historyRaw, historyZoom});
     auto records = viewMenu->addAction("刷新实验列表", archive, &Archive::loadExperiments);
+    auto comparison = viewMenu->addAction("实验曲线", archive, &Archive::setComparisonVisible);
+    comparison->setObjectName("toggleExperimentPlot");
+    comparison->setCheckable(true);
+    auto syncComparison = [this, comparison] {
+        comparison->setChecked(archive->comparisonVisible());
+        comparison->setEnabled(archive->selectedRecord() >= 0);
+    };
+    connect(archive, &Archive::comparisonVisibleChanged, viewMenu, syncComparison);
+    connect(archive, &Archive::recordsChanged, viewMenu, syncComparison);
+    syncComparison();
     auto compareZoom = viewMenu->addAction("重置对比曲线缩放", archive, &Archive::resetComparisonZoom);
     connect(viewMenu, &QMenu::aboutToShow, compareZoom,
             [this, compareZoom] { compareZoom->setEnabled(archive->selectedRecord() >= 0); });
-    onPage(3, {records, compareZoom});
+    onPage(3, {records, comparison, compareZoom});
     onPage(4, {viewMenu->addAction("刷新存储统计", archive, &Archive::info),
                viewMenu->addAction("打开数据目录", this, [this] { action("folder"); })});
     onPage(5, {viewMenu->addAction("刷新固件列表", this, &Window::firmwareLibraryChanged)});
@@ -1521,8 +1659,20 @@ void Window::populate(int id, int target) {
     rebuildRows();
     selectDevice(id, target);
 }
+QVariantMap Window::projectState(int id) const {
+    const auto *c = connections.value(id);
+    return {{"running", c != nullptr},
+            {"canToggle", canToggle(id)},
+            {"failed", failed.contains(id)},
+            {"waiting", c && c->masterStatus().awaiting},
+            {"hint", states.value(id)}};
+}
+
 void Window::rebuildRows() {
+    // ListView recreates all delegates when its QVariantList changes. Keep volatile
+    // channel state separate so polling cannot reset scroll, focus or open menus.
     QVariantList rows;
+    QVariantMap nextStates;
     for (int key : std::as_const(order)) {
         const auto &d = devices[key];
         const auto entry = projects->fileFor(key);
@@ -1531,10 +1681,12 @@ void Window::rebuildRows() {
                             {"deviceName", d.name},
                             {"endpoint", d.endpoint()},
                             {"archived", d.archived},
-                            {"hasBoard", panels && panels->availableFor(key)},
-                            {"running", connections.contains(key)},
-                            {"canToggle", canToggle(key)},
-                            {"failed", failed.contains(key)}};
+                            {"hasBoard", panels && panels->availableFor(key)}};
+        nextStates.insert(QString::number(key), projectState(key));
+    }
+    if (nextStates != rowStates) {
+        rowStates = std::move(nextStates);
+        emit projectStatesChanged();
     }
     if (rows != deviceRows) {
         deviceRows = std::move(rows);
@@ -1850,9 +2002,12 @@ void Window::toggleDevice(int id) {
     auto *c = new Channel(d, this);
     connections[id] = c;
     connect(c, &Channel::status, this, [this, id, c](QString text, bool bad) {
+        if (connections.value(id) != c)
+            return;
         if (bad || !c->running())
             hmi->cancel(id, true);
-        if (bad != failed.contains(id))
+        const bool failureChanged = bad != failed.contains(id);
+        if (failureChanged)
             RuntimeLog::event(bad ? "device.error" : "device.recovered", id);
         states[id] = text;
         if (bad)
@@ -1863,7 +2018,24 @@ void Window::toggleDevice(int id) {
             connections.remove(id);
             c->deleteLater();
         }
-        updateState();
+        const auto key = QString::number(id);
+        const auto state = projectState(id);
+        if (rowStates.value(key) != state) {
+            rowStates.insert(key, state);
+            emit projectStatesChanged();
+        }
+        if (selected == id) {
+            // Switch the freshness of the readings in the same frame as the
+            // error indicator. Ordinary samples still use the 100 ms timer.
+            if (failureChanged && liveData && (!tray || !tray->inBackground())) {
+                dirty = false;
+                liveData->refresh();
+            } else {
+                dirty = true;
+            }
+            refreshFooter();
+            emit stateChanged();
+        }
     });
     connect(c, &Channel::samples, this, &Window::onSamples);
     connect(c, &Channel::diagnostic, this, [this, id](const QString &s) { log(id, s); });
@@ -1886,8 +2058,8 @@ void Window::refreshFooter() {
         linkStatus->setStyleSheet({});
         linkStatus->setToolTip("通信诊断");
         linkStatus->setText("●  未选择设备");
-        sampleStatus->setText("采样  —");
-        sampleStatus->setToolTip("打开历史数据");
+        protocolStatus->hide();
+        protocolStatus->setText({});
         warningStatus->setText("告警  0");
         if (!warningStatus->styleSheet().isEmpty())
             warningStatus->setStyleSheet({});
@@ -1901,40 +2073,43 @@ void Window::refreshFooter() {
     const auto hint =
         contextStatus->text() + "\n" +
         (entry.isEmpty() ? "本机工作副本 · Ctrl+S 保存为工程" : QDir::toNativeSeparators(entry)) +
-        "\n点击切换工程栏 · Ctrl+B";
+        "\n点击切换工程栏 · Ctrl+B\n右键打开历史数据或数据管理";
     if (contextStatus->toolTip() != hint)
         contextStatus->setToolTip(hint);
     contextStatus->setVisible(statusBar()->currentMessage().isEmpty());
     const auto status = stateText();
-    const auto shortStatus = failed.contains(selected) ? QString("通信异常")
-                             : status.size() > 9       ? (d.slave ? QString("正在监听") : QString("采集中"))
-                                                       : status;
-    linkStatus->setText("●  " + shortStatus + "  ▲");
-    QString linkHint = d.name + " · " + status;
+    const auto *c = connections.value(selected);
+    const auto *health = c && !c->masterStatus().link.isEmpty() ? &c->masterStatus() : nullptr;
+    const QString good = dark ? "#4bc7a2" : "#087855";
+    const QString pendingColor = dark ? "#f5b94c" : "#986000";
+    const QString bad = dark ? "#ef6561" : "#b42318";
+    QString linkHint = d.name + " · " + d.endpoint() + "\n" + status;
     auto tint = [](QToolButton *b, QString color) {
         auto s = color.isEmpty() ? QString() : "QToolButton#footerItem {color:" + color + ";}";
         if (b->styleSheet() != s)
             b->setStyleSheet(s);
     };
-    tint(linkStatus, failed.contains(selected)        ? "#ef6561"
-                     : connections.contains(selected) ? (dark ? "#4bc7a2" : "#087855")
-                                                      : "");
-    qint64 last = 0;
-    int alarms = liveData ? liveData->alarmCount() : 0;
-    auto c = connections.value(selected);
+    if (health) {
+        linkStatus->setText("●  " + health->link);
+        protocolStatus->setText("●  " + health->modbus + "  ▲");
+        tint(linkStatus, health->linkError ? bad : health->ready ? good : pendingColor);
+        tint(protocolStatus, health->failed ? bad : health->awaiting ? pendingColor : good);
+        protocolStatus->show();
+    } else {
+        protocolStatus->hide();
+        protocolStatus->setText({});
+        const auto summary = storageErrors.contains(selected) ? QStringLiteral("采集已停止") : status.section(" · ", 0, 0);
+        linkStatus->setText("●  " + summary + "  ▲");
+        tint(linkStatus, failed.contains(selected) ? bad : c ? good : QString());
+    }
+    const int alarms = liveData ? liveData->alarmCount() : 0;
     if (c && d.slave)
         linkHint = QString("%1 · 请求 %2 · TCP 连接 %3").arg(d.name).arg(c->requestCount()).arg(c->clientCount());
     linkHint += isArchived() ? "\n点击恢复工程或查看通信诊断" : "\n点击打开通信设置或通信诊断";
     if (linkStatus->toolTip() != linkHint)
         linkStatus->setToolTip(linkHint);
-    for (const auto &r : std::as_const(latest[selected])) {
-        last = qMax(last, r.time);
-    }
-    const auto sampleTime = last ? clockText(last) : QString();
-    sampleStatus->setText(last ? "采样  " + sampleTime.left(8) : "采样  —");
-    const auto sampleHint = last ? "最近采样 " + sampleTime + "\n打开历史数据" : QString("打开历史数据");
-    if (sampleStatus->toolTip() != sampleHint)
-        sampleStatus->setToolTip(sampleHint);
+    if (health && protocolStatus->toolTip() != linkHint)
+        protocolStatus->setToolTip(linkHint);
     warningStatus->setText("告警  " + QString::number(alarms));
     tint(warningStatus, alarms ? "#ed625c" : "");
 }
@@ -2030,7 +2205,7 @@ void Window::flush() {
     Batch data;
     data.swap(pending);
     inFlight += data.size();
-    // Fast commits should not replace the last saved timestamp for a single frame.
+    // Fast commits stay silent. Show a pending write only if the queue remains busy.
     if (!saving && failedBatches.isEmpty())
         saveNotice.start(1500);
     saving = true;
@@ -2064,8 +2239,11 @@ void Window::flush() {
                 if (!error.isEmpty()) {
                     RuntimeLog::event("history.error");
                     failedBatches.append(data);
-                    persistence->setText("写入失败 · " + num(failedBatches.size()) + " 条待核对");
-                    persistence->setToolTip(error);
+                    persistence->setText("历史写入失败 · " + num(failedBatches.size()) + " 条待核对");
+                    persistence->setToolTip(error + "\n点击打开数据管理");
+                    persistence->setStyleSheet(QString("QToolButton#footerItem {color:%1;}")
+                                                   .arg(dark ? "#ef6561" : "#b42318"));
+                    persistence->show();
                     for (const auto &reading : data) {
                         const auto device = reading.device;
                         if (storageErrors.contains(device))
@@ -2083,10 +2261,10 @@ void Window::flush() {
                         notify(error + "\n相关设备已停止采集。退出时可保存这些采样的应急副本。", true);
                 } else if (failedBatches.isEmpty()) {
                     lastSavedSample = time;
-                    const auto savedTime = clockText(time);
-                    if (!saving || saveNotice.isActive())
-                        persistence->setText("历史已保存 · " + savedTime.left(8));
-                    persistence->setToolTip("最近保存的采样 " + savedTime + "\n打开数据管理");
+                    if (!saving && !persistence->isHidden()) {
+                        persistence->hide();
+                        persistence->setText({});
+                    }
                 }
             },
             Qt::QueuedConnection);
@@ -2158,6 +2336,7 @@ void Window::closeEvent(QCloseEvent *event) {
     if (!devices.isEmpty()) {
         settings.setValue("docks", saveState());
         settings.setValue("historyDockSized", historyDockSized);
+        settings.setValue("experimentDockSized", experimentDockSized);
     }
     settings.setValue("dark", dark);
     event->accept();

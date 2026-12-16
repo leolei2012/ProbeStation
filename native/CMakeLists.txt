@@ -21,9 +21,9 @@ else()
     find_library(DUCKDB_LIBRARY duckdb HINTS "${DUCKDB_ROOT}" REQUIRED)
 endif()
 add_library(station STATIC
-    src/runtime_log.cpp src/archive.cpp src/sampleselection.cpp src/liveseries.cpp src/live.cpp src/board.cpp src/widgets.cpp src/panels.cpp src/projects.cpp src/projectfiles.cpp src/projecthmi.cpp src/projectfolder.cpp
+    src/runtime_log.cpp src/archive.cpp src/comparison.cpp src/sampleselection.cpp src/liveseries.cpp src/live.cpp src/board.cpp src/widgets.cpp src/panels.cpp src/projects.cpp src/projectfiles.cpp src/projecthmi.cpp src/projectfolder.cpp
     src/window.h src/hmi.cpp src/channel.h src/assistant.cpp src/titlebar.cpp src/systemtray.cpp src/polling.cpp src/provider.cpp src/rest.cpp
-    src/domain.cpp src/config.cpp src/history.cpp src/protocol.cpp src/channel.cpp
+    src/domain.cpp src/config.cpp src/history.cpp src/protocol.cpp src/channel.cpp src/masterhealth.cpp
     src/sheets.cpp src/gateway.cpp src/services.cpp src/mcpdocs.cpp src/operations.cpp src/hmitools.cpp src/firmware.cpp src/maintenance.cpp src/plot.cpp src/editor.cpp src/pointmanager.cpp src/window.cpp)
 file(GLOB ui_sources CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/qml/*.qml")
 qt_add_resources(station agentGuides PREFIX "/agent" BASE "${CMAKE_CURRENT_SOURCE_DIR}" FILES

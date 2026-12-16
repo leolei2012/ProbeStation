@@ -50,7 +50,7 @@ QString columnName(int col) {
 }
 
 double excelTime(const QString &text) {
-    // The header already expresses Beijing wall time. Do not convert via the host time zone.
+    // The header already expresses local wall time. Do not convert via the host time zone.
     const auto date = QDate::fromString(text.left(10), Qt::ISODate);
     const auto time = QTime::fromString(text.mid(11), "HH:mm:ss.zzz");
     require(date.isValid() && time.isValid(), "采样时间无效 " + text);
@@ -319,7 +319,7 @@ void sampleBook(const QList<QStringList> &rows, const QString &path) {
     if (rows.first().size() <= excelColumns) {
         book.append("采样明细", rows, 1, SheetType::Grid);
     } else {
-        // Repeat Beijing time in column A on each worksheet.
+        // Repeat local time in column A on each worksheet.
         int part = 0;
         for (int col = 1; col < rows.first().size(); col += excelColumns - 1) {
             Rows page;

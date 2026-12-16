@@ -22,7 +22,7 @@ Rectangle {
         if (!card.hasSelection) return
         archive.sheet.copy(headings)
         copied.message = "已复制 " + block.height + " 行 × " + block.width + " 列"
-                         + (headings ? "，包含北京时间和表头" : "") + "，可直接粘贴到 Excel"
+                         + (headings ? "，包含本地时间和表头" : "") + "，可直接粘贴到 Excel"
         copied.restart()
         table.forceActiveFocus()
     }
@@ -37,18 +37,21 @@ Rectangle {
         id: option
         property string keys
         implicitHeight: 32
+        leftPadding: 10
+        rightPadding: 10
         contentItem: RowLayout {
             spacing: 12
             Text {
                 Layout.fillWidth: true
                 text: option.text
-                color: skin.text
+                color: option.highlighted ? skin.accent : skin.text
                 font.pixelSize: 12
+                font.weight: option.highlighted ? Font.Medium : Font.Normal
             }
-            Text { text: option.keys; color: skin.muted; font.pixelSize: 11 }
+            Text { text: option.keys; color: skin.muted; font.pixelSize: 11; font.family: "Consolas" }
         }
         background: Rectangle {
-            radius: 5
+            radius: 6
             color: option.highlighted ? skin.accentSoft : "transparent"
         }
     }
@@ -70,7 +73,11 @@ Rectangle {
         SheetAction { text: "复制数值"; keys: "Ctrl+C"; onTriggered: card.copyCells(false) }
         SheetAction { text: "复制含时间和表头"; keys: "Ctrl+Shift+C"; onTriggered: card.copyCells(true) }
         SheetAction { text: "全选"; keys: "Ctrl+A"; onTriggered: card.selectAll() }
-        MenuSeparator {}
+        MenuSeparator {
+            topPadding: 4; bottomPadding: 4
+            leftPadding: 6; rightPadding: 6
+            contentItem: Rectangle { implicitHeight: 1; color: skin.strokeSubtle }
+        }
         SheetAction { text: "导出选区到 Excel…"; onTriggered: archive.exportSheet() }
         SheetAction {
             text: "恢复默认列宽"
@@ -86,43 +93,59 @@ Rectangle {
         anchors.fill: parent
         spacing: 0
 
-        RowLayout {
+        Rectangle {
             Layout.fillWidth: true
-            Layout.leftMargin: 12
-            Layout.rightMargin: 12
-            Layout.preferredHeight: 34
-            spacing: 6
-            Text {
-                text: "采样明细"
-                font.pixelSize: 12; font.weight: Font.DemiBold; color: skin.text
+            implicitHeight: 36
+            color: skin.surface
+            RowLayout {
+                anchors { fill: parent; leftMargin: 12; rightMargin: 10 }
+                spacing: 8
+                Rectangle { implicitWidth: 6; implicitHeight: 6; radius: 3; color: skin.accent }
+                Text {
+                    text: "采样明细"
+                    font.pixelSize: 12; font.weight: Font.DemiBold; color: skin.text
+                }
+                Rectangle {
+                    implicitHeight: 20; radius: 10
+                    implicitWidth: modeChip.implicitWidth + 12
+                    color: archive.raw ? skin.accentSoft : skin.inset
+                    border.color: archive.raw ? skin.accentStroke : skin.strokeSubtle
+                    Text {
+                        id: modeChip
+                        anchors.centerIn: parent
+                        text: archive.raw ? "原始值" : "物理值"
+                        font.pixelSize: 11; font.weight: Font.Medium
+                        color: archive.raw ? skin.accent : skin.muted
+                    }
+                }
+                Item { Layout.fillWidth: true }
+                Text {
+                    visible: archive.hasData && !archive.querying
+                    text: table.columns + " 个点位  ·  预览 " + table.rows.toLocaleString(Qt.locale("zh_CN"), "f", 0) + " 行"
+                    font.pixelSize: 11; font.family: "Consolas"; color: skin.muted
+                }
+                ActionButton {
+                    compact: true; subtle: true; implicitHeight: 25
+                    text: "复制"
+                    enabled: card.hasSelection
+                    onClicked: card.copyCells(false)
+                    ToolTip.visible: hovered
+                    ToolTip.text: "复制数值 (Ctrl+C)\n右键可连同时间和表头复制 (Ctrl+Shift+C)"
+                }
+                ActionButton {
+                    objectName: "exportSamples"
+                    compact: true; implicitHeight: 25
+                    text: card.hasSelection ? "导出选区…" : "导出表格…"
+                    enabled: card.hasCells && !archive.querying
+                    onClicked: archive.exportSheet()
+                    ToolTip.visible: hovered
+                    ToolTip.text: card.hasSelection ? "将选区连同时间和表头导出到 Excel"
+                                                             : "将当前预览导出到 Excel，完整时段请用「导出全部」"
+                }
             }
-            Text {
-                Layout.fillWidth: true
-                text: archive.raw ? "原始值" : "物理值"
-                font.pixelSize: 11; color: skin.muted; elide: Text.ElideRight
-            }
-            Text {
-                visible: archive.hasData && !archive.querying
-                text: table.columns + " 个点位  ·  预览 " + table.rows.toLocaleString(Qt.locale("zh_CN"), "f", 0) + " 行"
-                font.pixelSize: 11; color: skin.muted
-            }
-            ActionButton {
-                compact: true; subtle: true; implicitHeight: 25
-                text: "复制"
-                enabled: card.hasSelection
-                onClicked: card.copyCells(false)
-                ToolTip.visible: hovered
-                ToolTip.text: "复制数值 (Ctrl+C)\n右键可连同时间和表头复制 (Ctrl+Shift+C)"
-            }
-            ActionButton {
-                objectName: "exportSamples"
-                compact: true; implicitHeight: 25
-                text: card.hasSelection ? "导出选区…" : "导出表格…"
-                enabled: card.hasCells && !archive.querying
-                onClicked: archive.exportSheet()
-                ToolTip.visible: hovered
-                ToolTip.text: card.hasSelection ? "将选区连同时间和表头导出到 Excel"
-                                                         : "将当前预览导出到 Excel，完整时段请用「导出全部」"
+            Rectangle {
+                anchors { left: parent.left; right: parent.right; bottom: parent.bottom }
+                height: 1; color: skin.strokeSubtle
             }
         }
 
@@ -153,11 +176,12 @@ Rectangle {
                 Text {
                     anchors.left: parent.left; anchors.leftMargin: 12
                     anchors.verticalCenter: parent.verticalCenter
-                    text: "北京时间"
+                    text: "本地时间"
                     color: skin.textSecondary
                     font.pixelSize: 12; font.weight: Font.DemiBold
                 }
                 Rectangle { anchors.right: parent.right; width: 1; height: parent.height; color: skin.stroke }
+                Rectangle { anchors.bottom: parent.bottom; height: 1; width: parent.width; color: skin.stroke }
             }
 
             HorizontalHeaderView {
@@ -195,6 +219,7 @@ Rectangle {
                         font.pixelSize: 12; font.weight: Font.DemiBold
                     }
                     Rectangle { anchors.right: parent.right; width: 1; height: parent.height; color: skin.stroke }
+                    Rectangle { anchors.bottom: parent.bottom; height: 1; width: parent.width; color: skin.stroke }
                     MouseArea {
                         width: 8; height: parent.height
                         anchors.right: parent.right
@@ -259,15 +284,27 @@ Rectangle {
                 }
             }
 
-            Text {
-                objectName: "historyEmpty"
+            Rectangle {
                 visible: !archive.hasData
                 anchors.centerIn: parent
-                text: archive.querying ? "正在查询历史数据…"
-                    : archive.fields.length && !archive.selectedFields.length ? "点击「选择点位」查看采样明细"
-                    : archive.summary || "该时间段内没有采样记录"
-                font.pixelSize: 13
-                color: skin.muted
+                width: Math.min(parent.width - 32, emptyLabel.implicitWidth + 32)
+                height: emptyLabel.implicitHeight + 18
+                radius: 10
+                color: skin.inset
+                border.color: skin.strokeSubtle
+                Text {
+                    id: emptyLabel
+                    objectName: "historyEmpty"
+                    anchors.centerIn: parent
+                    width: Math.min(implicitWidth, parent.width - 20)
+                    horizontalAlignment: Text.AlignHCenter
+                    wrapMode: Text.Wrap
+                    text: archive.querying ? "正在查询历史数据…"
+                        : archive.fields.length && !archive.selectedFields.length ? "点击「选择点位」查看采样明细"
+                        : archive.summary || "该时间段内没有采样记录"
+                    font.pixelSize: 13
+                    color: skin.muted
+                }
             }
 
             SampleDetails {

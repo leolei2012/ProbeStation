@@ -535,6 +535,23 @@ qint64 History::clean(Range range, Coverage before) {
         throw;
     }
 }
+// DuckDB stores UTC milliseconds. Resolve local offsets once per time-zone transition,
+// keeping the batched COPY path and matching Qt's clock across DST boundaries.
+static QString localMilliseconds(Range range) {
+    const auto zone = QTimeZone::systemTimeZone();
+    const auto from = QDateTime::fromMSecsSinceEpoch(range.from, QTimeZone::UTC);
+    const auto to = QDateTime::fromMSecsSinceEpoch(range.to, QTimeZone::UTC);
+    auto offset = zone.offsetFromUtc(from);
+    QString clauses;
+    for (const auto &change : zone.transitions(from, to)) {
+        if (change.offsetFromUtc == offset)
+            continue;
+        clauses += QString(" WHEN ms<%1 THEN %2").arg(change.atUtc.toMSecsSinceEpoch()).arg(offset * 1000);
+        offset = change.offsetFromUtc;
+    }
+    const auto last = QString::number(offset * 1000);
+    return clauses.isEmpty() ? "ms+(" + last + ")" : "ms+(CASE" + clauses + " ELSE " + last + " END)";
+}
 void History::exportCsv(Range range, const QString &path) {
     auto db = database(range.device);
     // Write to a private temporary file and replace the destination only on success.
@@ -543,10 +560,11 @@ void History::exportCsv(Range range, const QString &path) {
         throw std::runtime_error("无法创建临时目录");
     auto file = dir.filePath("samples.csv");
     db->query(
-        "COPY (SELECT strftime(epoch_ms(ms)+INTERVAL 8 HOUR,'%Y-%m-%d %H:%M:%S.%g') AS beijing_time," +
+        "COPY (SELECT strftime(epoch_ms(" + localMilliseconds(range) +
+        "),'%Y-%m-%d %H:%M:%S.%g') AS local_time," +
         QString::number(range.device) +
         " AS device,slave,fc,address,printf('0x%04X',address) AS address_hex,label,words,raw_text,physical,"
-        "unit_text,display_value,alarm,valid,quality,batch_id FROM samples WHERE " +
+        "unit_text,display_value,alarm,valid,quality,batch_id,ms AS timestamp_ms FROM samples WHERE " +
         db->where(range) + " ORDER BY ms,slave,fc,address) TO " + quoted(file) + " (FORMAT CSV,HEADER true)");
     QSaveFile target(path);
     QFile source(file);
