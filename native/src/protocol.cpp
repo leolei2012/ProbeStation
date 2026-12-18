@@ -158,7 +158,7 @@ QByteArray Memory::answer(QByteArrayView r) {
         return fail(3);
     int a = word(r, 1), n = word(r, 3);
     if (fc >= 1 && fc <= 4) {
-        if (r.size() != 5 || n < 1 || n > (fc <= 2 ? 2000 : 125))
+        if (r.size() != 5 || n < 1 || n > maxReadQuantity(fc))
             return fail(3);
         auto v = values(fc, a, n);
         if (v.isEmpty())

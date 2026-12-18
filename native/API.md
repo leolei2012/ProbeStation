@@ -74,7 +74,7 @@ MCP 在 `initialize` 的 `instructions` 中给出使用提示。完整指南随�
 {"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"get_debug_snapshot","arguments":{"limit":30}}}
 ```
 
-工具返回当前构建标识、设备编号、页面、弹窗与工程菜单状态、底栏各项文字及坐标宽度、存储队列、近期事件和可用的上次崩溃摘要。事件按新到旧排列，默认 30 条，最多返回 100 条。软件重启并恢复服务后可直接重新连接。仅回环地址可发现和调用该工具，局域网客户端、REST 工具入口和内置助手均不提供。接口不接受文件路径，不返回原始 Qt 消息或内存转储。查看设备通信报文仍使用 `get_logs` 和 `device_id`。
+工具返回当前构建标识、设备编号、页面、弹窗与工程菜单状态、底栏各项文字及坐标宽度、存储队列、近期事件和可用的上次崩溃摘要。底栏通信状态按钮对应 `footer.connection`，不再单列 `footer.modbus`。事件按新到旧排列，默认 30 条，最多返回 100 条。软件重启并恢复服务后可直接重新连接。仅回环地址可发现和调用该工具，局域网客户端、REST 工具入口和内置助手均不提供。接口不接受文件路径，不返回原始 Qt 消息或内存转储。查看设备通信报文仍使用 `get_logs` 和 `device_id`。
 
 ### 用 MCP 设计 HMI
 
@@ -148,7 +148,7 @@ MCP 在 `initialize` 的 `instructions` 中给出使用提示。完整指南随�
 | `/devices/:device_id/active` | PUT 传 active 布尔值，主站启停采集，从站启停服务 |
 | `/devices/:device_id/health`、`/schedule`、`/slave` | GET 设备状态、主站计划与计时统计、从站请求与连接数 |
 | `/devices/:device_id/dashboard` | GET 设备状态、最近采样、告警数与无效点位数 |
-| `/devices/:device_id/groups` | GET 含 group_id、paused 等。POST 传 name、start_address、quantity，可传 function_code、slave_id、enabled、interval、priority |
+| `/devices/:device_id/groups` | GET 含 group_id、paused 等。POST 传 name、start_address、quantity，可传 function_code、slave_id、enabled、interval、priority、frameLimit、chunkGap |
 | `/groups/:group_id` | GET 快照。PATCH 传 expected_revision 和修改字段。DELETE 传 expected |
 | `/groups/:group_id/preview`、`/paused` | POST 提交分组修改草案获取原配置及 proposed。PUT 传 paused 对运行中的主站分组暂停或恢复，持久化用 enabled |
 | `/groups/:group_id/registers` | GET 列表。POST 传 start_address 等新增。PUT 传 expected、points 替换全组点位，采用设备快照中的原生格式，生成新点位 ID，可先 dry_run=true 预览 |
@@ -159,7 +159,11 @@ MCP 在 `initialize` 的 `instructions` 中给出使用提示。完整指南随�
 
 对正在运行的 RTU、TCP 主站，`get_device_health` 和 `GET /devices/:device_id/health` 分开返回端口状态 `transport_status`、是否已打开或连接 `transport_ready`、协议状态 `modbus_status`、出错组数 `failed_groups` 和启用组数 `enabled_groups`。端口已打开时仍可能有 Modbus 超时，`status` 包含具体失败组及原因。
 
-连接字段包括 `transport`（tcp、rtu、demo）、`mode`（master、slave）、`ip`、`port`、`serial_path`、`baud_rate`、`parity`、`stop`、`bits`、`slave_id`、`timeout`。主站配置 `poll_interval_ms`、`pollMode`（cycle、step）、`frameGap`、`readRetries`、`retryDelay`、`connectRetry`、`autoResetFailThreshold`、`autoResetCooldown` 和 `readbackAfterWrite`。时长按毫秒，分组 interval=0 继承设备周期，priority 从 1 到 3 依次降低。修改配置前停止目标设备。版本冲突需重新读取并核对变更。分组变动和点位类型、换算信息变动后需重新查询标识。
+连接字段包括 `transport`（tcp、rtu、demo）、`mode`（master、slave）、`ip`、`port`、`serial_path`、`baud_rate`、`parity`、`stop`、`bits`、`slave_id`、`timeout`。主站配置 `poll_interval_ms`、`pollMode`（cycle、step）、`frameGap`、`readRetries`、`retryDelay`、`connectRetry`、`autoResetFailThreshold`、`autoResetCooldown` 和 `readbackAfterWrite`。时长按毫秒，分组 interval=0 继承设备周期，priority 从 1 到 3 依次降低。主站分组的 `frameLimit` 表示每帧读取上限，0 为自动。FC01/02 可设置 1 到 2000 位，FC03/04 可设置 1 到 125 个寄存器。分组的 `quantity` 仍填写整个连续地址区间的长度。修改配置前停止目标设备。版本冲突需重新读取并核对变更。分组变动和点位类型、换算信息变动后需重新查询标识。
+
+`POST /api/groups/:group_id/preview` 与 MCP 的 `preview_group_update` 接受 `expected_revision` 和拟修改字段。主站预览返回 `frameCount` 和按地址顺序排列的 `frameSizes`，拆包时会避开多字点位内部。核对后用 PATCH 或 `update_group` 提交同一组参数。省略 `frameLimit` 时保留原设置，传 0 恢复自动。
+
+主站分组的 `chunkGap` 以毫秒为单位。新建分组时默认为 -1（跟随工程），更新时省略该字段会保留原值。跟随工程时，整轮扫描取工程最小帧间隔，逐组步进取工程最小帧间隔与采集周期的较大值。设为 0 到 5000 可覆盖同一分组内连续读取的等待时间。0 表示不额外等待，RTU 仍保留总线静默时间。分组预览的 `effectiveChunkGapMs` 返回生效的最小间隔，单帧或模拟设备返回 null。组间轮询、失败重试和写入不受该字段影响。
 
 ### 读写与诊断
 

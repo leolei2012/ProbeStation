@@ -14,11 +14,12 @@ class MasterHealth {
         bool operator==(const GroupFailure &) const = default;
     };
     struct Status {
-        QString link, modbus, detail;
+        QString link, modbus, detail, headline;
         QList<GroupFailure> groupFailures;
         int enabled = 0, failed = 0;
         bool ready = false, linkError = false, awaiting = false;
         bool recovering = false;
+        bool partialFailure() const { return failed > 0 && failed < enabled; }
         bool bad() const { return linkError || failed > 0 || recovering; }
         bool operator==(const Status &) const = default;
     };

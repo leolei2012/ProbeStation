@@ -145,7 +145,7 @@ Rectangle {
                         Rectangle {
                             implicitWidth: 8; implicitHeight: 8; radius: 4
                             readonly property var info: station.projectStates[modelData.id] || ({})
-                            color: info.failed ? skin.bad : info.waiting ? skin.warn : info.running ? skin.good : skin.muted
+                            color: info.tone === "bad" ? skin.bad : info.tone === "warn" ? skin.warn : info.tone === "good" ? skin.good : skin.muted
                         }
                         Text {
                             text: modelData.name

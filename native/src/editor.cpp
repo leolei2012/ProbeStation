@@ -1,5 +1,7 @@
 #include "editor.h"
 #include "pointmanager.h"
+#include "polling.h"
+#include "protocol.h"
 #include <QtWidgets>
 #include <QSerialPortInfo>
 #include <QHostAddress>
@@ -19,13 +21,14 @@ QComboBox *choices(const QStringList &options, const QString &value) {
     w->setCurrentText(value);
     return w;
 }
-// Keep the connection controls independent of the wider point manager tab.
+// Match the text origin of a styled QLineEdit (border, padding and editor inset).
+constexpr int fieldTextInset = 12;
 void alignDeviceInput(QWidget *field) {
     field->setFixedHeight(34);
     if (auto number = qobject_cast<QSpinBox *>(field)) {
         // QSpinBox's internal editor bypasses the application's line-edit padding.
         auto editor = number->findChild<QLineEdit *>();
-        editor->setTextMargins(10, 0, 0, 0);
+        editor->setTextMargins(fieldTextInset - 2, 0, 0, 0);
         number->setStyleSheet(R"(
             QSpinBox::up-button, QSpinBox::down-button { width:24px; border:none; }
             QSpinBox::up-button:hover, QSpinBox::down-button:hover { background:palette(midlight); border-radius:5px; }
@@ -33,11 +36,11 @@ void alignDeviceInput(QWidget *field) {
             QSpinBox::down-arrow { image:url(:/icons/chevron-down.xpm); width:8px; height:5px; }
         )");
     } else if (auto combo = qobject_cast<QComboBox *>(field)) {
-        combo->setStyleSheet(R"(
-            QComboBox:!editable { padding-left:11px; }
+        combo->setStyleSheet(QStringLiteral(R"(
+            QComboBox:!editable { padding-left:%1px; }
             QComboBox::drop-down { width:26px; border:none; }
             QComboBox::down-arrow { image:url(:/icons/chevron-down.xpm); width:10px; height:6px; }
-        )");
+        )").arg(fieldTextInset - 1));
     }
 }
 
@@ -187,9 +190,12 @@ void actions(QTabWidget *tabs, QTableWidget *table, QString title, QStringList i
 }
 } // namespace
 
-bool editGroup(QWidget *parent, Group &g, bool slave, bool step) {
+bool editGroup(QWidget *parent, Group &g, const Device &device) {
+    const bool slave = device.slave;
+    const bool step = device.pollMode == "step";
     QDialog dlg(parent);
     auto l = form(dlg, "分组设置");
+    l->setLabelAlignment(Qt::AlignLeft | Qt::AlignVCenter);
     auto name = new QLineEdit(g.name);
     l->addRow("分组名称", name);
     auto fc = choices({"FC01  线圈", "FC02  离散输入", "FC03  保持寄存器", "FC04  输入寄存器"}, "");
@@ -203,6 +209,7 @@ bool editGroup(QWidget *parent, Group &g, bool slave, bool step) {
     l->addRow("起始地址", start);
     l->addRow("连续地址数量", count);
     auto extent = new QLabel;
+    extent->setContentsMargins(fieldTextInset, 0, 0, 0);
     extent->setObjectName("secondary");
     auto updateExtent = [=] {
         const int first = addressValue(start), last = first + count->value() - 1;
@@ -224,6 +231,109 @@ bool editGroup(QWidget *parent, Group &g, bool slave, bool step) {
     priority->setCurrentIndex(g.priority - 1);
     l->addRow("轮询优先级", priority);
     l->setRowVisible(priority, !slave);
+    for (auto *field : QList<QWidget *>{name, fc, unit, start, count, period, priority})
+        alignDeviceInput(field);
+
+    auto strategy = choices({"自动", "自定义每帧上限"}, "");
+    strategy->setObjectName("frameStrategy");
+    strategy->setCurrentIndex(g.frameLimit ? 1 : 0);
+    auto limit = spin(g.frameLimit ? g.frameLimit : mb::maxReadQuantity(g.fc), 1, mb::maxReadQuantity(g.fc));
+    limit->setObjectName("frameLimit");
+    limit->setKeyboardTracking(true);
+    count->setKeyboardTracking(true);
+    alignDeviceInput(strategy);
+    alignDeviceInput(limit);
+    auto options = new QWidget;
+    auto fields = new QHBoxLayout(options);
+    fields->setContentsMargins(0, 0, 0, 0);
+    fields->addWidget(strategy, 1);
+    fields->addWidget(limit, 1);
+    l->addRow("拆包策略", options);
+    const int inherited = chunkGapMs(device, -1);
+    auto gapMode = choices({device.transport == "demo" ? QStringLiteral("跟随工程")
+                                                       : QString("跟随工程 · %1 ms").arg(inherited),
+                            "自定义"}, "");
+    gapMode->setObjectName("chunkGapMode");
+    gapMode->setCurrentIndex(g.chunkGap >= 0 ? 1 : 0);
+    auto gap = spin(g.chunkGap < 0 ? qMin(inherited, 5000) : g.chunkGap, 0, 5000);
+    gap->setObjectName("chunkGap");
+    gap->setSuffix(" ms");
+    gap->setKeyboardTracking(true);
+    alignDeviceInput(gapMode);
+    alignDeviceInput(gap);
+    auto gapRow = new QWidget;
+    auto gapFields = new QHBoxLayout(gapRow);
+    gapFields->setContentsMargins(0, 0, 0, 0);
+    gapFields->addWidget(gapMode, 1);
+    gapFields->addWidget(gap, 1);
+    gapRow->setToolTip("从上一帧应答结束算起，只对同组连续读取生效。RTU 仍保留串口静默时间。");
+    l->addRow("拆包间隔", gapRow);
+    l->setRowVisible(gapRow, !slave);
+    auto preview = new QLabel;
+    preview->setObjectName("framePreview");
+    preview->setContentsMargins(fieldTextInset, 0, 0, 0);
+    preview->setTextFormat(Qt::PlainText);
+    preview->setWordWrap(true);
+    preview->setToolTip("分帧时会避开多寄存器点位。整组读完后才会一起更新。");
+    l->addRow("拆包预览", preview);
+    l->setRowVisible(options, !slave);
+    l->setRowVisible(preview, !slave);
+    const auto proposedGroup = [=, &g] {
+        auto group = g;
+        group.start = addressValue(start);
+        group.count = count->value();
+        group.fc = fc->currentIndex() + 1;
+        group.frameLimit = strategy->currentIndex() ? limit->value() : 0;
+        group.chunkGap = gapMode->currentIndex() ? gap->value() : -1;
+        return group;
+    };
+    const auto updatePreview = [=, &device] {
+        if (slave)
+            return;
+        const auto candidate = proposedGroup();
+        const auto unitText = candidate.fc <= 2 ? QStringLiteral(" 位") : QStringLiteral(" 个寄存器");
+        QString error;
+        const auto frames = planFrames(candidate, &error);
+        if (frames.isEmpty()) {
+            preview->setText(error);
+            return;
+        }
+        QStringList sizes;
+        int offset = 0;
+        while (offset < candidate.count && sizes.size() < 5) {
+            const int size = frames.value(offset);
+            sizes << QString::number(size);
+            offset += size;
+        }
+        if (offset < candidate.count)
+            sizes << "…";
+        auto text = QString("%1 帧  ·  %2%3").arg(frames.size()).arg(sizes.join(" + "), unitText);
+        if (frames.size() > 1 && device.transport != "demo") {
+            const int effective = chunkGapMs(device, candidate.chunkGap);
+            text += QString("  ·  间隔 %1 ms").arg(effective);
+            if (candidate.chunkGap >= 0 && candidate.chunkGap < effective)
+                text += "（串口最小值）";
+        }
+        preview->setText(text);
+    };
+    const auto updateStrategy = [=] {
+        const int maximum = mb::maxReadQuantity(fc->currentIndex() + 1);
+        const auto unitText = fc->currentIndex() < 2 ? QStringLiteral(" 位") : QStringLiteral(" 个寄存器");
+        strategy->setItemText(0, QString("自动 · 每帧最多 %1%2").arg(maximum).arg(unitText));
+        limit->setMaximum(maximum);
+        limit->setSuffix(unitText);
+        limit->setVisible(!slave && strategy->currentIndex() == 1);
+        gap->setVisible(!slave && gapMode->currentIndex() == 1);
+        updatePreview();
+    };
+    QObject::connect(fc, &QComboBox::currentIndexChanged, &dlg, updateStrategy);
+    QObject::connect(strategy, &QComboBox::currentIndexChanged, &dlg, updateStrategy);
+    QObject::connect(gapMode, &QComboBox::currentIndexChanged, &dlg, updateStrategy);
+    QObject::connect(gap, &QSpinBox::valueChanged, &dlg, updatePreview);
+    QObject::connect(limit, &QSpinBox::valueChanged, &dlg, updatePreview);
+    QObject::connect(start, &QLineEdit::textChanged, &dlg, updatePreview);
+    QObject::connect(count, &QSpinBox::valueChanged, &dlg, updatePreview);
+    updateStrategy();
     auto active = new QCheckBox("启用该组");
     active->setChecked(g.enabled);
     l->addRow(active);
@@ -237,6 +347,14 @@ bool editGroup(QWidget *parent, Group &g, bool slave, bool step) {
                     .arg(p.name, hex(p.address));
             if (fc->currentIndex() < 2 && width(p.type) > 1)
                 return QString("点位「%1」占用多个寄存器，无法切换到位数据区。").arg(p.name);
+        }
+        if (!slave) {
+            const auto candidate = proposedGroup();
+            QString error;
+            if (planFrames(candidate, &error).isEmpty())
+                return error;
+            g.frameLimit = candidate.frameLimit;
+            g.chunkGap = candidate.chunkGap;
         }
         g.name = name->text().trimmed();
         g.fc = fc->currentIndex() + 1;
@@ -540,14 +658,14 @@ bool editDevice(QWidget *parent, Device &d, DeviceForm formMode) {
     const auto manager = creating ? new PointManager(d, {}, tabs) : nullptr;
     if (manager) {
         tabs->addTab(manager, "分组和点位");
-        auto updateBus = [=] {
-            manager->setBus(role->currentIndex() == 1, unit->value(), mode->currentIndex() == 1);
-        };
-        QObject::connect(role, &QComboBox::currentIndexChanged, manager, updateBus);
-        QObject::connect(unit, &QSpinBox::valueChanged, manager, updateBus);
-        QObject::connect(mode, &QComboBox::currentIndexChanged, manager, updateBus);
-        QObject::connect(tabs, &QTabWidget::currentChanged, &dialog, [tabs, manager, &dialog](int) {
+        QObject::connect(tabs, &QTabWidget::currentChanged, &dialog, [=, &dialog](int) {
             if (tabs->currentWidget() == manager) {
+                Device settings;
+                readSource(settings);
+                settings.pollMode = mode->currentIndex() ? "step" : "cycle";
+                settings.interval = period->value();
+                settings.frameGap = gap->value();
+                manager->setBus(settings);
                 auto area = dialog.screen()->availableGeometry().adjusted(16, 24, -16, -24);
                 const auto target = dialog.size().expandedTo(QSize(1040, 670)).boundedTo(area.size());
                 if (dialog.isVisible()) {

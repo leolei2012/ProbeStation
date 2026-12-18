@@ -91,8 +91,8 @@ class RtuBus final : public QObject {
         c->bus = b;
         return {};
     }
-    bool acquire(Channel *c) {
-        if (turns.acquire(c, frameGapMs(c->d)))
+    bool acquire(Channel *c, int continuationGap) {
+        if (turns.acquire(c, frameGapMs(c->d), continuationGap))
             return true;
         if (!wake.isActive())
             schedule();
@@ -104,6 +104,7 @@ class RtuBus final : public QObject {
     }
     void leave(Channel *c) {
         release(c);
+        turns.forget(c);
         members.remove(c);
         c->bus = nullptr;
         if (members.isEmpty()) {
@@ -184,8 +185,10 @@ void Channel::start() {
     since.start();
     plan.reset(d);
     health.reset(d.groups.size());
+    alarmsByGroup.fill(0, d.groups.size());
     summary = {};
-    gate = retryAt = nextReset = 0;
+    lastFrameEnd = -1;
+    retryAt = nextReset = 0;
     attempts = failures = 0;
     open();
 }
@@ -251,6 +254,7 @@ void Channel::open() {
 void Channel::disconnectLink() {
     const bool uncertain = pending == -2, unsent = queued.has_value();
     online = false;
+    alarmsByGroup.fill(0);
     tick.stop();
     timeout.stop();
     pending = -1;
@@ -310,6 +314,8 @@ bool Channel::setPaused(int group, bool pause) {
         health.record(group, MasterHealth::Reply::Waiting);
         publishStatus();
     }
+    if (alarmsByGroup.at(group))
+        emit alarmCountChanged();
     if (!pause)
         plan.resume(group);
     if (pause && queued && group == writeGroup) {
@@ -325,18 +331,36 @@ void Channel::trace(bool sending, QByteArrayView b) {
     emit diagnostic(clockText(QDateTime::currentMSecsSinceEpoch()) + (sending ? "  TX  " : "  RX  ") +
                     b.toByteArray().toHex(' ').toUpper());
 }
-void Channel::publish(const Group &g, const Words &w) {
+int Channel::alarmCount() const {
+    int count = 0;
+    for (int i = 0; i < alarmsByGroup.size(); ++i)
+        if (alarmsByGroup.at(i) && groupFresh(i))
+            count += alarmsByGroup.at(i);
+    return count;
+}
+void Channel::publish(int group, const Words &w) {
+    const auto &g = d.groups.at(group);
     const qint64 time = QDateTime::currentMSecsSinceEpoch();
     Batch batch;
-    for (const auto &p : g.points)
+    int count = 0;
+    for (const auto &p : g.points) {
         batch << decode(d, g, p, w.mid(p.address - g.start, width(p.type)), time);
+        if (!batch.last().alarm.isEmpty())
+            ++count;
+    }
+    // Background projects have no Live model. Only notify the rail on a count change.
+    const bool changed = std::exchange(alarmsByGroup[group], count) != count;
     if (!batch.isEmpty())
         emit samples(batch);
+    if (changed && active)
+        emit alarmCountChanged();
 }
 void Channel::publishMemory() {
-    for (const auto &g : d.groups)
-        if (active && g.enabled)
-            publish(g, memory.values(g.fc, g.start, g.count));
+    for (int i = 0; active && i < d.groups.size(); ++i) {
+        const auto &g = d.groups.at(i);
+        if (g.enabled)
+            publish(i, memory.values(g.fc, g.start, g.count));
+    }
 }
 void Channel::pump() {
     if (!active || !online || d.slave || pending != -1)
@@ -357,7 +381,14 @@ void Channel::pump() {
             bus->release(this);
         return;
     }
-    wait = qMax(wait, gate - now);
+    // Choose the gap at dispatch time. A queued write, retry or paused group
+    // can replace a continuation while its timer is still pending.
+    const bool continuation = !queued && reading >= 0 && !chunks.isEmpty() && !attempts;
+    const int chunkGap = continuation ? chunkGapMs(d, d.groups.at(reading).chunkGap) : -1;
+    if (lastFrameEnd >= 0) {
+        const int gap = continuation ? chunkGap : frameGapMs(d);
+        wait = qMax(wait, lastFrameEnd + gap - now);
+    }
     if (!queued)
         wait = qMax(wait, retryAt - now);
     if (wait > 0) {
@@ -366,7 +397,7 @@ void Channel::pump() {
         tick.start(int(wait));
         return;
     }
-    if (bus && !bus->acquire(this))
+    if (bus && !bus->acquire(this, chunkGap))
         return;
 
     if (queued) {
@@ -395,7 +426,7 @@ void Channel::pump() {
                        : i == 2  ? int(3120 + 40 * sin(t * 1.1))
                                  : 1;
             plan.finish(d, group, now, true);
-            publish(g, w);
+            publish(group, w);
             if (active)
                 tick.start(0);
             return;
@@ -426,7 +457,7 @@ void Channel::complete(MasterHealth::Reply outcome, QString error, const Words &
         bus->release(this);
     buffers.clear();
     const qint64 now = since.elapsed();
-    gate = now + frameGapMs(d);
+    lastFrameEnd = now;
     const int previous = std::exchange(pending, -1);
     if (previous == -2) {
         if (error.isEmpty() && d.readbackAfterWrite && d.groups.at(writeGroup).enabled)
@@ -447,10 +478,7 @@ void Channel::complete(MasterHealth::Reply outcome, QString error, const Words &
             attempts = 0;
             if (error.isEmpty())
                 chunks += data;
-            if (error.isEmpty() && g.enabled && chunks.size() < g.count) {
-                if (d.pollMode == "step")
-                    retryAt = now + d.interval;
-            } else {
+            if (!error.isEmpty() || !g.enabled || chunks.size() >= g.count) {
                 reading = -1;
                 plan.finish(d, previous, now, error.isEmpty());
                 const Words values = std::exchange(chunks, Words{});
@@ -461,7 +489,7 @@ void Channel::complete(MasterHealth::Reply outcome, QString error, const Words &
                 if (error.isEmpty()) {
                     streak = 0;
                     if (g.enabled)
-                        publish(g, values);
+                        publish(previous, values);
                 } else {
                     emit diagnostic(g.name + " · " + error);
                     if (!active)

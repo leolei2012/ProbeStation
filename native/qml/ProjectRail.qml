@@ -11,8 +11,10 @@ Rectangle {
     property int dragOrigin: -1
     property real dragTop: 0
     property string dragTitle: ""
-    property bool dragRunning: false
-    property bool dragFailed: false
+    readonly property var dragState: station.projectStates[dragId] || ({})
+    function statusColor(tone) {
+        return tone === "bad" ? skin.bad : tone === "warn" ? skin.warn : tone === "good" ? skin.good : skin.muted
+    }
     property var expandedIds: ({})
     property int lastSelected: 0
     readonly property var pages: [
@@ -70,9 +72,6 @@ Rectangle {
         dragId = entry.id
         dragOrigin = index
         dragTitle = entry.name
-        const info = station.projectStates[entry.id]
-        dragRunning = info.running
-        dragFailed = info.failed
         updateDrag(sceneY)
     }
     function updateDrag(sceneY) {
@@ -157,8 +156,8 @@ Rectangle {
             id: projectRow
             required property var modelData
             required property int index
-            readonly property var runState: station.projectStates[modelData.id] || ({running: false, failed: false, canToggle: false})
-            readonly property color statusInk: runState.failed ? skin.bad : runState.waiting ? skin.warn : skin.good
+            readonly property var runState: station.projectStates[modelData.id] || ({running: false, failed: false, canToggle: false, alarms: 0, summary: ""})
+            readonly property color statusInk: rail.statusColor(runState.tone)
             readonly property bool active: modelData.id === station.selected
             readonly property bool expanded: rail.isExpanded(modelData.id)
             readonly property var items: rail.visiblePages(modelData.hasBoard)
@@ -187,7 +186,7 @@ Rectangle {
                     id: folderHeader
                     objectName: "projectHeader" + projectRow.modelData.id
                     width: parent.width
-                    height: projectRow.active ? 44 : 36
+                    height: 44
                     radius: 8
                     color: headerArea.containsMouse ? skin.hover
                          : projectRow.active ? (skin.dark ? "#202227" : "#e7ecf3") : "transparent"
@@ -276,14 +275,14 @@ Rectangle {
                                 font.weight: projectRow.active ? Font.DemiBold : Font.Medium
                             }
                             Text {
-                                visible: projectRow.active
+                                objectName: "projectStatus" + projectRow.modelData.id
                                 Layout.fillWidth: true
-                                text: projectRow.modelData.endpoint
+                                text: projectRow.active ? projectRow.modelData.endpoint : projectRow.runState.summary
                                 textFormat: Text.PlainText
                                 elide: Text.ElideRight
-                                color: skin.muted
-                                font.pixelSize: 10
-                                font.family: "Consolas"
+                                color: projectRow.active ? skin.muted : projectRow.statusInk
+                                font.pixelSize: projectRow.active ? 10 : 11
+                                font.family: projectRow.active ? "Consolas" : "Microsoft YaHei UI"
                             }
                         }
 
@@ -562,7 +561,8 @@ Rectangle {
                                     }
 
                                     Rectangle {
-                                        visible: navLink.activeProject && navLink.modelData.page === 0 && liveData.alarmCount > 0
+                                        objectName: navLink.modelData.page === 0 ? "projectAlarms" + navLink.projectId : ""
+                                        visible: navLink.modelData.page === 0 && projectRow.runState.alarms > 0
                                         implicitHeight: 18; radius: 9
                                         implicitWidth: Math.max(20, alarmNum.implicitWidth + 10)
                                         color: skin.badSoft
@@ -570,7 +570,7 @@ Rectangle {
                                         Text {
                                             id: alarmNum
                                             anchors.centerIn: parent
-                                            text: String(liveData.alarmCount)
+                                            text: String(projectRow.runState.alarms)
                                             color: skin.bad
                                             font.pixelSize: 11
                                             font.family: "Consolas"
@@ -612,9 +612,9 @@ Rectangle {
             anchors.leftMargin: 12; anchors.rightMargin: 12
             spacing: 8
             Rectangle {
-                visible: rail.dragRunning || rail.dragFailed
+                visible: !!rail.dragState.running || !!rail.dragState.failed
                 implicitWidth: 7; implicitHeight: 7; radius: 4
-                color: rail.dragFailed ? skin.bad : skin.good
+                color: rail.statusColor(rail.dragState.tone)
             }
             Text {
                 Layout.fillWidth: true

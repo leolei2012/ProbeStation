@@ -57,6 +57,7 @@ class PollingTests : public QObject {
         auto s = health.describe(d);
         QCOMPARE(s.link, "串口已打开");
         QCOMPARE(s.modbus, "Modbus 等待响应");
+        QCOMPARE(s.headline, "等待响应");
         QVERIFY(!health.fresh(0));
         QVERIFY(health.record(0, Reply::Timeout, "等待响应超时"));
         QVERIFY(!health.record(0, Reply::Timeout, "等待响应超时"));
@@ -71,7 +72,9 @@ class PollingTests : public QObject {
         health.disconnected({}, true);
         QCOMPARE(health.describe(d).link, "串口重连中");
         QCOMPARE(health.describe(d).modbus, "Modbus 无响应");
+        QCOMPARE(health.describe(d).headline, "Modbus 无响应");
         health.opened();
+        QCOMPARE(health.describe(d).headline, "Modbus 无响应");
         QCOMPARE(health.describe(d).detail, s.detail);
         QVERIFY(health.describe(d).groupFailures == s.groupFailures);
         health.record(0, Reply::BadFrame, "CRC");
@@ -83,6 +86,7 @@ class PollingTests : public QObject {
         health.disconnected("端口被占用", false);
         s = health.describe(d);
         QCOMPARE(s.link, "串口异常");
+        QCOMPARE(s.headline, "串口异常");
         QCOMPARE(s.modbus, "Modbus 待连接");
         QVERIFY(!s.ready && s.linkError && s.detail.contains("端口被占用"));
         health.opened();
@@ -90,6 +94,7 @@ class PollingTests : public QObject {
         health.record(0, Reply::Valid);
         QVERIFY(!health.describe(d).bad());
         QCOMPARE(health.describe(d).modbus, "Modbus 正常");
+        QCOMPARE(health.describe(d).headline, "通信正常");
     }
 
     void independentGroups() {
@@ -149,6 +154,8 @@ class PollingTests : public QObject {
         d.readbackAfterWrite = false;
         d.groups[0].priority = 1;
         d.groups[0].interval = 50;
+        d.groups[0].frameLimit = 2;
+        d.groups[0].chunkGap = 12;
         QVERIFY(d.validate().isEmpty());
         QCOMPARE(Device::parse(d.json()).json(), d.json());
         auto other = d;
@@ -165,6 +172,25 @@ class PollingTests : public QObject {
         QCOMPARE(frameGapMs(d), 5);
         d.frameGap = -1;
         QCOMPARE(frameGapMs(d), 20);
+        QCOMPARE(chunkGapMs(d, -1), d.interval);
+        QCOMPARE(chunkGapMs(d, 0), 5);
+        QCOMPARE(chunkGapMs(d, 12), 12);
+        d.pollMode = "cycle";
+        QCOMPARE(chunkGapMs(d, -1), 20);
+        d.frameGap = 75;
+        QCOMPARE(chunkGapMs(d, -1), 75);
+        QCOMPARE(chunkGapMs(d, 10), 10);
+        d.groups[0].chunkGap = 5001;
+        QVERIFY(!d.validate().isEmpty());
+        d.groups[0].chunkGap = -2;
+        QVERIFY(!d.validate().isEmpty());
+        d.groups[0].chunkGap = 0;
+        QCOMPARE(Device::parse(d.json()).groups[0].chunkGap, 0);
+        auto legacy = d.json();
+        auto group = legacy["groups"].toArray().first().toObject();
+        group.remove("chunkGap");
+        legacy["groups"] = QJsonArray{group};
+        QCOMPARE(Device::parse(legacy).groups[0].chunkGap, -1);
         d.readRetries = 6;
         QVERIFY(!d.validate().isEmpty());
     }
@@ -194,6 +220,29 @@ class PollingTests : public QObject {
         queue.release(&first, 106);
         QCOMPARE(queue.delay(106), -1);
     }
+    void sharedBusChunkTiming() {
+        Channel a(Device{}), b(Device{});
+        RtuQueue queue;
+        queue.acquire(&a, 50);
+        QCOMPARE(queue.grant(0), &a);
+        queue.release(&a, 10);
+        queue.acquire(&a, 50, 6);
+        QCOMPARE(queue.delay(10), 6);
+        QCOMPARE(queue.grant(16), &a);
+        queue.release(&a, 18);
+        queue.acquire(&b, 20);
+        queue.acquire(&a, 50, 6);
+        QCOMPARE(queue.delay(18), 50);
+        QCOMPARE(queue.grant(68), &b);
+        queue.release(&b, 70);
+        // A different master has used the bus. A's custom gap cannot shorten the turnaround.
+        QCOMPARE(queue.delay(70), 50);
+        QCOMPARE(queue.grant(120), &a);
+        queue.release(&a, 125);
+        queue.acquire(&a, 50, 6);
+        queue.strayBytes(126);
+        QCOMPARE(queue.delay(126), 50);
+    }
     void workbookSchedule() {
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
@@ -201,6 +250,8 @@ class PollingTests : public QObject {
         auto &g = d.groups[0];
         g.count = 2300;
         g.interval = 712;
+        g.frameLimit = 32;
+        g.chunkGap = 23;
         g.priority = 3;
         g.enabled = false;
         g.points.last().address = g.start + 2299;
@@ -210,6 +261,8 @@ class PollingTests : public QObject {
         QCOMPARE(groups.size(), 1);
         QCOMPARE(groups[0].priority, 3);
         QCOMPARE(groups[0].interval, 712);
+        QCOMPARE(groups[0].frameLimit, 32);
+        QCOMPARE(groups[0].chunkGap, 23);
         QCOMPARE(groups[0].enabled, false);
         QCOMPARE(groups[0].count, 2300);
         QCOMPARE(groups[0].points.last().address, g.start + 2299);
@@ -221,6 +274,8 @@ class PollingTests : public QObject {
         QCOMPARE(groups[0].unit, 7);
         QCOMPARE(groups[0].interval, 0);
         QCOMPARE(groups[0].priority, 2);
+        QCOMPARE(groups[0].frameLimit, 0);
+        QCOMPARE(groups[0].chunkGap, -1);
         QCOMPARE(groups[0].enabled, false);
     }
     void deadlines() {
@@ -323,6 +378,143 @@ class PollingTests : public QObject {
         QCOMPARE(c.masterStatus().modbus, "Modbus 异常响应");
         QCOMPARE(peer.frames.size(), 1);
         QCOMPARE(peer.connections, 1);
+    }
+    void frameLimits() {
+        auto d = Device::example();
+        d.transport = "tcp";
+        auto &g = d.groups[0];
+        for (int fc : {1, 2, 3, 4}) {
+            g.fc = fc;
+            const int cap = fc < 3 ? 2000 : 125;
+            g.frameLimit = 0;
+            g.count = cap;
+            QCOMPARE(planFrames(g).size(), 1);
+            g.count = cap + 1;
+            const auto automatic = planFrames(g);
+            QCOMPARE(automatic.size(), 2);
+            QCOMPARE(automatic.value(0), cap);
+            QCOMPARE(automatic.value(cap), 1);
+            g.frameLimit = cap + 1;
+            QVERIFY(!d.validate().isEmpty());
+            g.frameLimit = -1;
+            QVERIFY(!d.validate().isEmpty());
+            g.frameLimit = 32;
+            g.count = 70;
+            const auto custom = planFrames(g);
+            QCOMPARE(custom.size(), 3);
+            QCOMPARE(custom.value(0), 32);
+            QCOMPARE(custom.value(32), 32);
+            QCOMPARE(custom.value(64), 6);
+        }
+        auto &wide = g.points.first();
+        wide.type = "float64";
+        wide.address = g.start + 30;
+        QCOMPARE(planFrames(g).value(0), 30);
+        g.frameLimit = 3;
+        QVERIFY(d.validate().contains(wide.name));
+        g.frameLimit = 4;
+        QVERIFY(d.validate().isEmpty());
+        auto another = wide;
+        another.key = "overlap";
+        ++another.address;
+        g.points << another;
+        QVERIFY(planFrames(g).isEmpty());
+        QVERIFY(d.validate().contains("重叠"));
+    }
+    void chunkSpacing() {
+        Peer peer;
+        QVERIFY(peer.listen(QHostAddress::LocalHost, 0));
+        auto d = peer.device();
+        d.frameGap = 65;
+        d.groups[0].frameLimit = 2;
+        d.groups[0].chunkGap = 160;
+        Group other;
+        other.start = 0x4000;
+        other.count = 2;
+        other.frameLimit = 1;
+        Point point;
+        point.address = other.start + 1;
+        other.points << point;
+        d.groups << other;
+        mb::Memory m(d);
+        peer.respond = [&](QTcpSocket *s, mb::Frame f) { Peer::answer(s, f, m.answer(f.pdu)); };
+        Channel c(d);
+        QSignalSpy samples(&c, &Channel::samples);
+        c.start();
+        QTRY_COMPARE(samples.size(), 2);
+        QCOMPARE(peer.frames.size(), 4);
+        QCOMPARE(peer.frames[2].pdu, mb::read(3, other.start, 1));
+        QVERIFY(peer.times[1] - peer.times[0] >= 155);
+        QVERIFY(peer.times[2] - peer.times[1] >= 60);
+        QVERIFY(peer.times[3] - peer.times[2] >= 60);
+    }
+    void fasterChunksInStepMode() {
+        Peer peer;
+        QVERIFY(peer.listen(QHostAddress::LocalHost, 0));
+        auto d = peer.device();
+        d.frameGap = 4000;
+        d.pollMode = "step";
+        d.groups[0].frameLimit = 2;
+        d.groups[0].chunkGap = 25;
+        mb::Memory m(d);
+        peer.respond = [&](QTcpSocket *s, mb::Frame f) { Peer::answer(s, f, m.answer(f.pdu)); };
+        Channel c(d);
+        QSignalSpy samples(&c, &Channel::samples);
+        c.start();
+        QTRY_COMPARE_WITH_TIMEOUT(samples.size(), 1, 1800);
+        QCOMPARE(peer.frames.size(), 2);
+        QVERIFY(peer.times[1] - peer.times[0] >= 20);
+        QVERIFY(peer.times[1] - peer.times[0] < d.frameGap);
+    }
+    void writePreemptsChunkGap() {
+        Peer peer;
+        QVERIFY(peer.listen(QHostAddress::LocalHost, 0));
+        auto d = peer.device();
+        d.frameGap = 45;
+        d.groups[0].frameLimit = 2;
+        d.groups[0].chunkGap = 5000;
+        mb::Memory m(d);
+        peer.respond = [&](QTcpSocket *s, mb::Frame f) { Peer::answer(s, f, m.answer(f.pdu)); };
+        Channel c(d);
+        QSignalSpy samples(&c, &Channel::samples), written(&c, &Channel::written);
+        c.start();
+        QTRY_COMPARE(peer.frames.size(), 1);
+        QVERIFY(c.submit(0, 0, {42}, false).isEmpty());
+        QTRY_COMPARE_WITH_TIMEOUT(written.size(), 1, 1800);
+        QTRY_COMPARE_WITH_TIMEOUT(peer.frames.size(), 3, 1800);
+        QVERIFY(samples.isEmpty());
+        QCOMPARE(peer.frames[1].pdu[0], char(6));
+        QCOMPARE(peer.frames[2].pdu, peer.frames[0].pdu);
+        QVERIFY(peer.times[1] - peer.times[0] >= 40);
+        QVERIFY(peer.times[2] - peer.times[1] >= 40);
+    }
+    void customReadFrames() {
+        Peer peer;
+        QVERIFY(peer.listen(QHostAddress::LocalHost, 0));
+        auto d = peer.device();
+        auto &g = d.groups.first();
+        g.count = 70;
+        g.frameLimit = 32;
+        g.points.last().address = g.start + 69;
+        d.readRetries = 1;
+        d.timeout = 120;
+        mb::Memory m(d);
+        QVERIFY(m.update(g.fc, g.start + 69, {42}));
+        peer.respond = [&](QTcpSocket *s, mb::Frame f) {
+            // Lose the second response once. No partial values may reach the UI.
+            if (peer.frames.size() != 2)
+                Peer::answer(s, f, m.answer(f.pdu));
+        };
+        Channel c(d);
+        QSignalSpy data(&c, &Channel::samples);
+        c.start();
+        QTRY_COMPARE(data.size(), 1);
+        QCOMPARE(peer.frames.size(), 4);
+        QCOMPARE(peer.frames[0].pdu, mb::read(3, g.start, 32));
+        QCOMPARE(peer.frames[1].pdu, mb::read(3, g.start + 32, 32));
+        QCOMPARE(peer.frames[2].pdu, peer.frames[1].pdu);
+        QCOMPARE(peer.frames[3].pdu, mb::read(3, g.start + 64, 6));
+        QCOMPARE(data.first().first().value<Batch>().last().raw, "42");
     }
     void chunked() {
         Peer peer;

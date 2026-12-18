@@ -99,6 +99,22 @@ MasterHealth::Status MasterHealth::describe(const Device &d) const {
     s.awaiting = !s.failed && (!s.ready || !s.enabled || valid < s.enabled);
     // A socket that opens and drops without a reply has not recovered.
     s.recovering = lostLink && (!s.ready || s.enabled > 0);
+    // A retry prompted by unanswered requests must not mask the original failure.
+    // A genuine open/connect error, on the other hand, needs attention first.
+    if (s.linkError)
+        s.headline = serial ? "串口异常" : "TCP 连接失败";
+    else if (s.partialFailure())
+        s.headline = QString("%1/%2 组异常").arg(s.failed).arg(s.enabled);
+    else if (s.failed)
+        s.headline = s.modbus;
+    else if (!s.ready)
+        s.headline = s.link;
+    else if (!s.enabled)
+        s.headline = "已暂停";
+    else if (s.awaiting)
+        s.headline = "等待响应";
+    else
+        s.headline = "通信正常";
     s.detail = s.link + " · " + s.modbus;
     if (!issues.isEmpty())
         s.detail += "\n" + issues.join('\n');

@@ -15,13 +15,12 @@ class PointManager final : public QWidget {
   public:
     explicit PointManager(const Device &device, const QString &initialKey, QWidget *parent);
     const QList<Group> &groups() const { return draft; }
-    void setBus(bool isSlave, int unit, bool step);
+    void setBus(const Device &device);
 
   private:
     enum class Position { Append, Before, After, Current };
     QList<Group> draft;
-    bool slave, stepped;
-    int slaveId;
+    Device bus;
     int matches = 0;
     QListWidget *list;
     QTableWidget *table;

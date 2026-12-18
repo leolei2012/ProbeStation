@@ -9,20 +9,24 @@ class Channel;
 // on the shared bus clock, not on an individual station's connection.
 class RtuQueue {
     QQueue<Channel *> waiting;
-    QHash<Channel *, int> gaps;
+    struct Timing {
+        int project = 0;
+        int continuation = -1;
+    };
+    QHash<Channel *, Timing> gaps;
     Channel *owner = nullptr;
+    Channel *lastSender = nullptr;
     qint64 lastEnd = -1;
     int priorGap = 0;
 
   public:
     Channel *current() const { return owner; }
-    bool acquire(Channel *c, int gap) {
+    bool acquire(Channel *c, int gap, int continuation = -1) {
         if (owner == c)
             return true;
-        if (!gaps.contains(c)) {
-            gaps[c] = gap;
+        if (!gaps.contains(c))
             waiting.enqueue(c);
-        }
+        gaps[c] = {gap, continuation};
         return false;
     }
     int delay(qint64 now) const {
@@ -30,7 +34,12 @@ class RtuQueue {
             return -1;
         if (lastEnd < 0)
             return 0;
-        const int gap = qMax(priorGap, gaps.value(waiting.head()));
+        // A shorter chunk gap is valid only while the same master keeps the wire.
+        // After another sender or stray traffic, preserve both projects' normal gaps.
+        const auto next = gaps.value(waiting.head());
+        const int gap = lastSender == waiting.head() && next.continuation >= 0
+                            ? next.continuation
+                            : qMax(priorGap, next.project);
         return int(qMax<qint64>(0, lastEnd + gap - now));
     }
     Channel *grant(qint64 now) {
@@ -43,11 +52,19 @@ class RtuQueue {
         if (owner == c) {
             owner = nullptr;
             lastEnd = now;
-            priorGap = gaps.take(c);
+            lastSender = c;
+            priorGap = gaps.take(c).project;
         } else if (gaps.remove(c)) {
             waiting.removeAll(c);
         }
     }
-    void strayBytes(qint64 now) { lastEnd = now; }
+    void forget(Channel *c) {
+        if (lastSender == c)
+            lastSender = nullptr;
+    }
+    void strayBytes(qint64 now) {
+        lastSender = nullptr;
+        lastEnd = now;
+    }
 };
 } // namespace ps

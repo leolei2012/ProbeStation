@@ -1,6 +1,7 @@
 #pragma once
 #include "domain.h"
 namespace ps::mb {
+constexpr int maxReadQuantity(int fc) { return fc <= 2 ? 2000 : 125; }
 quint16 crc(QByteArrayView bytes);
 struct Frame {
     int tx = 0, unit = 0;

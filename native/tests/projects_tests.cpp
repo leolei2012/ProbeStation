@@ -51,6 +51,8 @@ class ProjectsTests : public QObject {
         QString error;
         ProjectFiles state;
         state.device = Device::example();
+        state.device.groups[0].frameLimit = 2;
+        state.device.groups[0].chunkGap = 15;
         QVERIFY2(state.create(file, error), qPrintable(error));
         const auto entry = readProject(file);
         const auto table = readProject(pointsPath(file));
@@ -58,6 +60,8 @@ class ProjectsTests : public QObject {
         QCOMPARE(entry["points"].toString(), "points.json");
         QVERIFY(!entry["device"].toObject().contains("groups"));
         QCOMPARE(table["projectId"], entry["projectId"]);
+        QCOMPARE(table["groups"][0]["frameLimit"].toInt(), 2);
+        QCOMPARE(table["groups"][0]["chunkGap"].toInt(), 15);
         QCOMPARE(table["groups"], state.device.json()["groups"]);
         QCOMPARE(readState(file).device.json(), state.device.json());
 

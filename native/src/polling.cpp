@@ -1,31 +1,52 @@
 #include "polling.h"
+#include "protocol.h"
 #include <algorithm>
 
 namespace ps {
-int frameGapMs(const Device &d) {
+static int transportGapMs(const Device &d, int gap) {
     if (d.transport == "demo")
         return 0;
     if (d.transport != "rtu")
-        return qMax(d.frameGap, 0);
-    const int baud = qMax(1, d.baud);
-    const int silence = 1 + 38499 / baud;
-    return qMax(qMax(4, silence), d.frameGap < 0 ? 20 : d.frameGap);
+        return qMax(gap, 0);
+    const int silence = 1 + 38499 / qMax(1, d.baud);
+    return qMax(qMax(4, silence), gap < 0 ? 20 : gap);
+}
+int frameGapMs(const Device &d) {
+    return transportGapMs(d, d.frameGap);
+}
+int chunkGapMs(const Device &d, int configured) {
+    if (configured >= 0)
+        return transportGapMs(d, configured);
+    // Existing projects in step mode wait one scan period between reads.
+    return qMax(frameGapMs(d), d.pollMode == "step" ? d.interval : 0);
 }
 
 // A single 32/64-bit measurement must come from a single reply. Precompute
 // safe cut points once so a large group does not rescan all its points on
 // every frame. Overlapping definitions may leave no legal frame boundary.
-QHash<int, int> planFrames(const Group &g) {
-    if (g.start < 0 || g.start > 65535 || g.count < 1 || g.count > 65536 - g.start)
-        return {};
-    const int limit = g.fc <= 2 ? 2000 : 125;
+QHash<int, int> planFrames(const Group &g, QString *error) {
+    auto reject = [error](const QString &message) {
+        if (error)
+            *error = message;
+        return QHash<int, int>{};
+    };
+    if (error)
+        error->clear();
+    if (g.fc < 1 || g.fc > 4 || g.start < 0 || g.start > 65535 || g.count < 1 || g.count > 65536 - g.start)
+        return reject("请检查功能码和分组地址范围。");
+    const int maximum = mb::maxReadQuantity(g.fc);
+    if (g.frameLimit < 0 || g.frameLimit > maximum)
+        return reject(QString("每帧上限应为 1 到 %1，设为 0 表示自动。").arg(maximum));
+    const int limit = g.frameLimit ? g.frameLimit : maximum;
     if (g.count <= limit)
         return {{0, g.count}};
     QBitArray forbidden(g.count + 1);
     for (const auto &p : g.points) {
         const int words = width(p.type);
         if (p.address < g.start || p.address > g.start + g.count - words)
-            return {};
+            return reject(QString("点位「%1」超出分组范围。").arg(p.name));
+        if (words > limit)
+            return reject(QString("点位「%1」需一次读完 %2 个寄存器，请提高每帧上限。").arg(p.name).arg(words));
         for (int j = 1; j < words; ++j)
             forbidden.setBit(p.address - g.start + j);
     }
@@ -35,7 +56,7 @@ QHash<int, int> planFrames(const Group &g) {
         while (end > pos && forbidden.testBit(end))
             --end;
         if (end == pos)
-            return {};
+            return reject("多字点位连续重叠，请提高每帧上限或拆分分组。");
         frames.insert(pos, end - pos);
         pos = end;
     }

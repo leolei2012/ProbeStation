@@ -2,7 +2,8 @@
 #include "domain.h"
 namespace ps {
 int frameGapMs(const Device &d);
-QHash<int, int> planFrames(const Group &g);
+int chunkGapMs(const Device &d, int configured);
+QHash<int, int> planFrames(const Group &g, QString *error = nullptr);
 
 // All deadlines use the Channel's monotonic clock. No wall-clock adjustments
 // can change request order or cause a burst of overdue polls.

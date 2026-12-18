@@ -69,6 +69,8 @@ QString Device::validate() const {
             return "分组范围、功能码或站号无效 · " + g.name;
         if (!slave && (g.interval < 0 || g.interval > 86400000 || g.priority < 1 || g.priority > 3))
             return "分组周期或优先级无效 · " + g.name;
+        if (g.chunkGap < -1 || g.chunkGap > 5000)
+            return g.name + " · 拆包间隔应为 0 到 5000 ms，设为 -1 表示跟随工程。";
         for (auto &p : g.points) {
             if (p.address < g.start || p.address > 65535 || p.address + width(p.type) > g.start + g.count ||
                 !types().contains(p.type) || (g.fc <= 2 && width(p.type) != 1) || p.key.isEmpty() ||
@@ -77,8 +79,11 @@ QString Device::validate() const {
                 return g.name + " · " + p.name + " 点位范围、类型或换算参数无效。";
             keys.insert(p.key);
         }
-        if (!slave && transport != "demo" && g.fc >= 3 && g.count > 125 && planFrames(g).isEmpty())
-            return g.name + " · 多字点位连续重叠，无法在单帧内读全，请拆分分组。";
+        if (!slave && (transport != "demo" || g.frameLimit)) {
+            QString error;
+            if (planFrames(g, &error).isEmpty())
+                return g.name + " · " + error;
+        }
     }
     return {};
 }
@@ -136,6 +141,8 @@ QJsonObject Device::json() const {
                               {"count", g.count},
                               {"interval", g.interval},
                               {"priority", g.priority},
+                              {"frameLimit", g.frameLimit},
+                              {"chunkGap", g.chunkGap},
                               {"enabled", g.enabled},
                               {"points", ps}});
     }
@@ -193,6 +200,10 @@ Device Device::parse(const QJsonObject &o) {
         g.count = v["count"].toInt();
         g.interval = v["interval"].toInt();
         g.priority = v["priority"].toInt(g.priority);
+        if (v.contains("frameLimit"))
+            g.frameLimit = v["frameLimit"].toInt(-1);
+        if (v.contains("chunkGap"))
+            g.chunkGap = v["chunkGap"].toInt(-2);
         g.enabled = v["enabled"].toBool(true);
         for (auto pv : v["points"].toArray()) {
             auto j = pv.toObject();

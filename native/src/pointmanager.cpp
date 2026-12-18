@@ -1,5 +1,6 @@
 #include "pointmanager.h"
 #include "editor.h"
+#include "polling.h"
 #include <QtWidgets>
 
 namespace ps {
@@ -98,8 +99,7 @@ bool confirmRemove(QWidget *owner, QString title, const QString &description) {
 } // namespace
 
 PointManager::PointManager(const Device &device, const QString &initialKey, QWidget *parent)
-    : QWidget(parent), draft(device.groups), slave(device.slave), stepped(device.pollMode == "step"),
-      slaveId(device.slaveId) {
+    : QWidget(parent), draft(device.groups), bus(device) {
     setObjectName("pointManager");
     setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
     setStyleSheet(R"(
@@ -249,10 +249,8 @@ PointManager::PointManager(const Device &device, const QString &initialKey, QWid
     refreshGroups(group, row);
 }
 
-void PointManager::setBus(bool isSlave, int unit, bool step) {
-    slave = isSlave;
-    slaveId = unit;
-    stepped = step;
+void PointManager::setBus(const Device &device) {
+    bus = device;
     updateHeader();
 }
 
@@ -293,10 +291,18 @@ void PointManager::updateHeader() {
     title->setToolTip(title->text());
     detail->setText(QString("%1   ·   从站 %2   ·   %3   ·   %4 %5")
                         .arg(functionName(g.fc))
-                        .arg(slave ? slaveId : g.unit)
+                        .arg(bus.unit(g))
                         .arg(range(g))
                         .arg(g.count)
                         .arg(g.fc <= 2 ? "位" : "个寄存器"));
+    if (!bus.slave) {
+        const auto frames = planFrames(g);
+        if (frames.size() > 1 || g.frameLimit)
+            detail->setText(detail->text() + (frames.isEmpty() ? QStringLiteral("   ·   请检查拆包设置")
+                                                               : QString("   ·   %1 帧").arg(frames.size())));
+        if (frames.size() > 1 && bus.transport != "demo")
+            detail->setText(detail->text() + QString("   ·   间隔 %1 ms").arg(chunkGapMs(bus, g.chunkGap)));
+    }
 }
 
 void PointManager::showGroup(int row) {
@@ -398,7 +404,7 @@ void PointManager::changeGroup(bool create) {
     if (!create && index < 0)
         return;
     Group g = create ? Group{} : draft.at(index);
-    if (!editGroup(this, g, slave, stepped))
+    if (!editGroup(this, g, bus))
         return;
     if (create) {
         draft << g;

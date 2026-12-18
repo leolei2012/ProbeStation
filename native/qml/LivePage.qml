@@ -301,7 +301,7 @@ Item {
                                 radius: 5
                                 color: row.plotted ? row.traceColor : skin.inset
                                 border.width: row.plotted ? 0 : 1
-                                border.color: over.hovered ? skin.accent : skin.stroke
+                                border.color: checkArea.containsMouse ? skin.accent : skin.stroke
                                 Canvas {
                                     anchors.fill: parent
                                     visible: row.plotted
@@ -321,8 +321,9 @@ Item {
                                     }
                                 }
                                 MouseArea {
+                                    id: checkArea
                                     anchors.fill: parent
-                                    anchors.margins: -8
+                                    hoverEnabled: true
                                     cursorShape: Qt.PointingHandCursor
                                     onClicked: liveData.toggleCurve(row.pointKey)
                                 }
@@ -350,16 +351,10 @@ Item {
                                     elideWidth: pointName.width
                                 }
                                 HoverHandler { cursorShape: Qt.IBeamCursor }
-                                // The text input receives presses before its parent row. Observe taps
-                                // here, leaving drag selection and keyboard shortcuts to TextInput.
+                                // Leave left-click and drag selection to the text input.
                                 TapHandler {
-                                    acceptedButtons: Qt.LeftButton | Qt.RightButton
-                                    onTapped: (point, button) => {
-                                        if (button === Qt.RightButton)
-                                            row.openPointMenu(pointName.mapToItem(page, point.position))
-                                        else if (!pointName.selectedText.length)
-                                            liveData.toggleCurve(row.pointKey)
-                                    }
+                                    acceptedButtons: Qt.RightButton
+                                    onTapped: point => row.openPointMenu(pointName.mapToItem(page, point.position))
                                 }
                             }
 
@@ -457,16 +452,12 @@ Item {
 
                         HoverHandler { id: over; cursorShape: row.kindHeader ? Qt.PointingHandCursor : Qt.ArrowCursor }
                         TapHandler {
-                            acceptedButtons: Qt.LeftButton | Qt.RightButton
-                            onTapped: (point, button) => {
-                                if (row.kindHeader) {
-                                    if (button === Qt.LeftButton) liveData.fold(row.groupIndex)
-                                } else if (!pointName.contains(pointName.mapFromItem(row, point.position))) {
-                                    if (button === Qt.RightButton)
-                                        row.openPointMenu(row.mapToItem(page, point.position))
-                                    else
-                                        liveData.toggleCurve(row.pointKey)
-                                }
+                            acceptedButtons: row.kindHeader ? Qt.LeftButton : Qt.RightButton
+                            onTapped: point => {
+                                if (row.kindHeader)
+                                    liveData.fold(row.groupIndex)
+                                else if (!pointName.contains(pointName.mapFromItem(row, point.position)))
+                                    row.openPointMenu(row.mapToItem(page, point.position))
                             }
                         }
                     }
@@ -486,7 +477,7 @@ Item {
                         anchors.fill: parent
                         anchors.leftMargin: 14; anchors.rightMargin: 14
                         Text {
-                            text: liveData.plotVisible ? "单击行切换曲线 · 拖选名称后按 Ctrl+C 复制 · 右键查看更多操作"
+                            text: liveData.plotVisible ? "点击左侧方框切换曲线 · 拖选名称后按 Ctrl+C 复制 · 右键查看更多操作"
                                                       : "曲线已隐藏 · 在「视图」中勾选「实时曲线」可恢复"
                             color: skin.muted; font.pixelSize: 11
                             elide: Text.ElideRight; Layout.fillWidth: true
@@ -518,7 +509,7 @@ Item {
                 }
                 Text {
                     Layout.alignment: Qt.AlignHCenter
-                    text: emptyState.noSelection ? "关闭「仅已选」后，单击点位行即可勾选。"
+                    text: emptyState.noSelection ? "关闭「仅已选」后，点击点位左侧的方框即可勾选。"
                         : emptyState.noAlarms ? "关闭「仅告警」可查看其他点位。"
                         : emptyState.filtered ? "请调整搜索词或筛选条件。" : "点击「管理点位」添加点位。"
                     color: skin.muted; font.pixelSize: 12

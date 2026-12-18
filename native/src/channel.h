@@ -22,10 +22,11 @@ class Channel : public QObject {
     PollPlan plan;
     MasterHealth health;
     MasterHealth::Status summary;
+    QList<int> alarmsByGroup;
     void publishStatus();
     int pending = -1, tx = 0, reading = -1, attempts = 0, failures = 0;
     int writeGroup = -1;
-    qint64 gate = 0, retryAt = 0, sentAt = 0, nextReset = 0;
+    qint64 lastFrameEnd = -1, retryAt = 0, sentAt = 0, nextReset = 0;
     Words chunks;
     bool active = false, online = false;
     qint64 requests = 0;
@@ -41,7 +42,7 @@ class Channel : public QObject {
     void trace(bool sending, QByteArrayView b);
     void fail(QString error, bool rebuilding = false);
     void complete(MasterHealth::Reply outcome, QString error, const Words &data = {});
-    void publish(const Group &g, const Words &w);
+    void publish(int group, const Words &w);
     void publishMemory();
 
   public:
@@ -52,6 +53,7 @@ class Channel : public QObject {
     bool paused(int group) const { return group >= 0 && group < d.groups.size() && !d.groups[group].enabled; }
     qint64 requestCount() const { return requests; }
     int clientCount() const { return clients; }
+    int alarmCount() const;
     QJsonObject pollStats() const { return plan.stats(since.isValid() ? since.elapsed() : 0); }
     void start();
     void stop();
@@ -67,6 +69,7 @@ class Channel : public QObject {
   signals:
     void samples(ps::Batch batch);
     void status(QString text, bool error);
+    void alarmCountChanged();
     void diagnostic(QString line);
     void written(QString message, bool ok);
 };

@@ -351,12 +351,13 @@ class LiveTests : public QObject {
             QVERIFY(view->grabFramebuffer().save("point-name-selection.png"));
         }
         QTest::mouseClick(view, Qt::LeftButton, {}, pos(name, 18));
-        QTRY_COMPARE(live->traceCount(), count + 1);
-        QTest::qWait(QApplication::doubleClickInterval() + 30);
-        QTest::mouseClick(view, Qt::LeftButton, {}, pos(name, 18));
-        QTRY_COMPARE(live->traceCount(), count);
+        QCOMPARE(live->traceCount(), count);
 
+        auto *list = item("readings");
+        QVERIFY(list);
         auto choose = [&](QQuickItem *cell, const QString &action) {
+            // Hiding the plot resizes the viewport after the row delegates are created.
+            QTRY_VERIFY(list->contains(list->mapFromScene(pos(cell, 16))));
             QTest::mouseClick(view, Qt::RightButton, {}, pos(cell, 16));
             QTRY_VERIFY(item(action) && item(action)->isVisible());
             auto *button = item(action);
@@ -453,6 +454,8 @@ class LiveTests : public QObject {
         device.connectRetry = 100;
         device.autoResetFailThreshold = 3;
         device.autoResetCooldown = 1;
+        device.groups[0].points[0].alarms << Rule{">=", "频率提示", 1};
+        bool high = false;
         mb::Memory memory(device);
         int opened = 0;
         bool reply = true;
@@ -465,6 +468,8 @@ class LiveTests : public QObject {
                 while (mb::take(buffer, false, true, frame) == mb::Result::Ok)
                     if (reply) {
                         frame.pdu = memory.answer(frame.pdu);
+                        if (high && frame.pdu.size() >= 4)
+                            frame.pdu[3] = 10;
                         s->write(mb::pack(frame, false));
                     }
             });
@@ -496,23 +501,24 @@ class LiveTests : public QObject {
             return nullptr;
         };
         w.action("toggle");
-        QTRY_VERIFY(part("Modbus 正常") && part("TCP 已连接"));
+        QTRY_VERIFY(part("通信正常"));
+        auto *communication = part("通信正常");
+        QVERIFY(communication->toolTip().contains("TCP 已连接"));
+        QVERIFY(!part("TCP 已连接"));
+        const auto slot = communication->geometry();
         QVERIFY(!w.hasFailure());
         QVERIFY(dot);
         const auto green = dot->property("color");
         reply = false;
-        QTRY_VERIFY(w.hasFailure() && part("Modbus 无响应") && part("TCP 已连接"));
+        QTRY_VERIFY(w.hasFailure() && part("Modbus 无响应") == communication);
         auto *workbench = w.findChild<QQuickWidget *>("workbench");
         QVERIFY(workbench);
         auto *group = visualItem(workbench, "liveHeader0");
         auto *time = visualItem(workbench, "groupSampleTime0");
         QVERIFY(group && time && !group->property("fresh").toBool());
         QVERIFY(time->property("text").toString().startsWith("上次采样"));
-        auto *transport = part("TCP 已连接");
-        auto *protocol = part("Modbus 无响应");
-        QVERIFY(transport != protocol);
-        QVERIFY(transport->styleSheet() != protocol->styleSheet());
-        QVERIFY(protocol->toolTip().contains("运行状态 · 从站 1 / FC3 · 等待响应超时"));
+        QCOMPARE(communication->geometry(), slot);
+        QVERIFY(communication->toolTip().contains("运行状态 · 从站 1 / FC3 · 等待响应超时"));
         QVERIFY(dot && dot->property("color") != green);
         QSignalSpy flashes(dot, SIGNAL(colorChanged()));
         QVERIFY(flashes.isValid());
@@ -520,7 +526,14 @@ class LiveTests : public QObject {
             QVERIFY(w.grab().save("health-timeout.png"));
         // The port reopens twice. Neither a new connection nor a timeout may
         // turn the row green, replace the delegate or clear the Modbus error.
-        QTRY_VERIFY(opened >= 3 && part("TCP 已连接"));
+        bool sawReopen = false, flickered = false;
+        const auto observer = connect(&w, &Window::stateChanged, &w, [&] {
+            sawReopen |= communication->toolTip().contains("TCP 重连中");
+            flickered |= part("Modbus 无响应") != communication;
+        });
+        QTRY_VERIFY(opened >= 3 && communication->toolTip().contains("TCP 已连接"));
+        disconnect(observer);
+        QVERIFY(sawReopen && !flickered);
         QVERIFY(w.hasFailure() && part("Modbus 无响应"));
         QVERIFY(resets.isEmpty() && flashes.isEmpty());
         QVERIFY(row && row == header() && dot);
@@ -528,14 +541,57 @@ class LiveTests : public QObject {
             if (button->isVisible())
                 QVERIFY(w.statusBar()->rect().contains(button->geometry()));
         reply = true;
-        QTRY_VERIFY(!w.hasFailure() && part("Modbus 正常"));
+        QTRY_VERIFY(!w.hasFailure() && part("通信正常") == communication);
         QCOMPARE(dot->property("color"), green);
         QVERIFY(group->property("fresh").toBool());
         QVERIFY(time->property("text").toString().startsWith("更新"));
         QCOMPARE(flashes.count(), 1);
         w.action("toggle");
-        QTRY_VERIFY(!protocol->isVisible() && part("已停止"));
+        QTRY_VERIFY(part("已停止") == communication);
         QVERIFY(resets.isEmpty() && row && row == header());
+
+        // Watch a different project throughout a full failure and recovery.
+        const int background = w.deviceId();
+        w.action("toggle");
+        QTRY_VERIFY(part("通信正常"));
+        w.action("demo");
+        const int foreground = w.deviceId();
+        QVERIFY(foreground != background && w.running());
+        QTRY_VERIFY(header() && visualItem(view, "projectStatus" + id));
+        QPointer<QQuickItem> label = visualItem(view, "projectStatus" + id);
+        QPointer<QQuickItem> badge = visualItem(view, "projectAlarms" + id);
+        QPointer<QQuickItem> indicator = visualItem(view, "projectIndicator" + id);
+        auto statusIs = [&](const QString &s) {
+            return label && label->isVisible() && label->property("text").toString() == s;
+        };
+        QTRY_VERIFY(statusIs("通信正常") && indicator && indicator->property("color") == green);
+        QVERIFY(badge && !badge->isVisible());
+        QSignalSpy selections(&w, &Window::selectionChanged);
+        resets.clear();
+        const auto foregroundText = communication->text();
+        high = true;
+        QTRY_VERIFY(badge && badge->isVisible());
+        high = false;
+        QTRY_VERIFY(badge && !badge->isVisible());
+        high = true;
+        QTRY_VERIFY(badge && badge->isVisible());
+        reply = false;
+        const int previous = opened;
+        QTRY_VERIFY(statusIs("Modbus 无响应") && opened > previous);
+        QVERIFY(indicator && indicator->property("color") != green);
+        QVERIFY(badge && !badge->isVisible());
+        QVERIFY(!w.hasFailure());
+        QCOMPARE(communication->text(), foregroundText);
+        if (qEnvironmentVariableIsSet("PS_SCREENSHOTS"))
+            QVERIFY(w.grab().save("background-error.png"));
+        reply = true;
+        QTRY_VERIFY(statusIs("通信正常") && badge && badge->isVisible());
+        QVERIFY(indicator && indicator->property("color") == green);
+        w.setProjectRunning(background, false);
+        QTRY_VERIFY(statusIs("已停止") && badge && !badge->isVisible());
+        QVERIFY(resets.isEmpty() && selections.isEmpty());
+        QCOMPARE(w.deviceId(), foreground);
+        QCOMPARE(communication->text(), foregroundText);
     }
 
     void groupFailureMenu() {
@@ -605,9 +661,12 @@ class LiveTests : public QObject {
                 result << label->text();
             return result;
         };
-        QTRY_VERIFY(button("Modbus 异常 3/11 组"));
-        QTest::mouseClick(button("Modbus 异常"), Qt::LeftButton);
+        QTRY_VERIFY(button("3/11 组异常"));
+        QTest::mouseClick(button("3/11 组异常"), Qt::LeftButton);
         QTRY_VERIFY(menu->isVisible());
+        QCOMPARE(labels("transportName"), QStringList{"TCP"});
+        QCOMPARE(labels("transportValue"), QStringList{"已连接"});
+        QCOMPARE(labels("protocolValue"), QStringList{"异常 3/11 组"});
         QSignalSpy closed(menu, &QMenu::aboutToHide);
         const auto names = labels("failureName");
         QCOMPARE(names, QStringList({d.groups[5].name, d.groups[6].name, d.groups[10].name}));
@@ -644,8 +703,11 @@ class LiveTests : public QObject {
             QVERIFY(menu->grab().save("failure-one.png"));
 
         failing.clear();
-        QTRY_VERIFY(button("Modbus 正常") && labels("failureName").isEmpty());
-        QCOMPARE(menu->actions(), QList<QAction *>({settings, diagnostics}));
+        QTRY_VERIFY(button("通信正常") && labels("failureName").isEmpty());
+        QCOMPARE(labels("protocolValue"), QStringList{"正常"});
+        QCOMPARE(menu->actions().last(2), QList<QAction *>({settings, diagnostics}));
+        if (qEnvironmentVariableIsSet("PS_SCREENSHOTS"))
+            QVERIFY(menu->grab().save("healthy-menu.png"));
         QVERIFY(menu->isVisible() && closed.isEmpty());
         failing = {7};
         QTRY_COMPARE(labels("failureName"), QStringList({d.groups[6].name}));
@@ -653,7 +715,8 @@ class LiveTests : public QObject {
         QVERIFY(menu->isVisible() && closed.isEmpty());
         QTest::keyClick(menu, Qt::Key_Escape);
         QTRY_VERIFY(!menu->isVisible());
-        QTest::mouseClick(button("TCP 已连接"), Qt::LeftButton);
+        QTRY_VERIFY(button("1/11 组异常"));
+        QTest::mouseClick(button("1/11 组异常"), Qt::LeftButton);
         QTRY_VERIFY(menu->isVisible());
         QCOMPARE(labels("failureName"), QStringList({d.groups[6].name}));
         QTest::keyClick(menu, Qt::Key_Escape);
@@ -744,6 +807,18 @@ class LiveTests : public QObject {
         QCOMPARE(live->rowCount(), 5);
         QVERIFY(!menu->isChecked() && !live->onlySelected());
         snapshot("live-unfiltered");
+        QCOMPARE(live->traceCount(), 1);
+        click("liveReading3");
+        QCOMPARE(live->traceCount(), 1);
+        auto *box = item("liveCurveCheck3");
+        QVERIFY(box);
+        const auto outside = box->mapToScene(QPointF(box->width() + 2, box->height() / 2)).toPoint();
+        QTest::mouseClick(view, Qt::LeftButton, {}, outside);
+        QCOMPARE(live->traceCount(), 1);
+        click("liveCurveCheck3");
+        QCOMPARE(live->traceCount(), 2);
+        click("livePointName3");
+        QCOMPARE(live->traceCount(), 2);
         click("liveReading3");
         QCOMPARE(live->traceCount(), 2);
         click("onlySelected");

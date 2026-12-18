@@ -349,6 +349,8 @@ void exportPoints(const Device &d, QString path) {
         info.append(QStringList{"设备周期 (ms)", num(d.interval)});
         info.append(QStringList{"独立周期", "整轮扫描时生效，0 表示跟随设备"});
         info.append(QStringList{"优先级", "1 高、2 普通、3 低"});
+        info.append(QStringList{"每帧上限", "0 自动，寄存器 1–125，线圈或离散输入 1–2000"});
+        info.append(QStringList{"拆包间隔 (ms)", "-1 跟随工程，0–5000 自定义，仅同组多帧读取生效"});
     }
     book.append("设备信息", info);
     Rows alarms{
@@ -359,7 +361,8 @@ void exportPoints(const Device &d, QString path) {
         auto fc = num(g.fc);
         QStringList schedule{"启用 (1/0)", g.enabled ? "1" : "0"};
         if (!d.slave)
-            schedule << "独立周期 (ms)" << num(g.interval) << "优先级" << num(g.priority);
+            schedule << "独立周期 (ms)" << num(g.interval) << "优先级" << num(g.priority)
+                     << "每帧上限" << num(g.frameLimit) << "拆包间隔 (ms)" << num(g.chunkGap);
         Rows rows = {{"分组", g.name},
                      {"从站", num(d.unit(g)), "功能码", fc, "起始地址", num(g.start), "数量", num(g.count)},
                      schedule,
@@ -419,6 +422,14 @@ QList<Group> importPoints(QString path) {
                     sheet.first + " 轮询设置表头不匹配");
             g.interval = integer(schedule.value(3), 0);
             g.priority = integer(schedule.value(5), 2);
+            if (!schedule.value(6).isEmpty() || !schedule.value(7).isEmpty()) {
+                require(schedule.value(6) == "每帧上限", sheet.first + " 每帧上限表头不匹配");
+                g.frameLimit = integer(schedule.value(7), 0);
+            }
+            if (!schedule.value(8).isEmpty() || !schedule.value(9).isEmpty()) {
+                require(schedule.value(8) == "拆包间隔 (ms)", sheet.first + " 拆包间隔表头不匹配");
+                g.chunkGap = integer(schedule.value(9), -1);
+            }
         }
         int lo = 65536, hi = 0;
         for (int i = 4; i < rows.size(); ++i) {

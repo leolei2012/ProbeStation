@@ -23,6 +23,8 @@ struct Group {
     bool enabled = true;
     QList<Point> points;
     int priority = 2;
+    int frameLimit = 0; // Read quantity in registers or bits. Zero uses the Modbus limit.
+    int chunkGap = -1;  // ms between successive reads of this group. -1 follows the project.
 };
 struct Device {
     int id = 0;

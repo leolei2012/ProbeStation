@@ -60,7 +60,7 @@ class Window : public QMainWindow {
     QToolButton *enlargeCurve = nullptr, *statsButton = nullptr;
     int normalCurveHeight = 0;
     bool historyDockSized = false, experimentDockSized = false;
-    QToolButton *networkStatus, *persistence, *contextStatus, *linkStatus, *protocolStatus, *warningStatus;
+    QToolButton *networkStatus, *persistence, *contextStatus, *linkStatus, *warningStatus;
     QPlainTextEdit *diagnostics;
     QCheckBox *pause;
     QString root;
@@ -96,6 +96,7 @@ class Window : public QMainWindow {
     QVariantList deviceRows;
     QVariantMap rowStates;
     QVariantMap projectState(int id) const;
+    void refreshProjectState(int id);
     QList<int> order;
     void theme(bool);
     void build();

@@ -375,6 +375,8 @@ class StationTests : public QObject {
         const auto snapshot = QJsonDocument::fromJson(debugReply["content"][0]["text"].toString().toUtf8()).object();
         QVERIFY(snapshot["events"].toArray().size() <= 2);
         QVERIFY(!snapshot["footer"].toObject().contains("sample"));
+        QVERIFY(snapshot["footer"].toObject().contains("connection"));
+        QVERIFY(!snapshot["footer"].toObject().contains("modbus"));
         QVERIFY(!snapshot["footer"]["storage"]["visible"].toBool(true));
         QVERIFY(snapshot["storage"]["lastSampleMs"].isDouble());
         QCOMPARE(snapshot["storage"]["inFlight"].toInt(), 0);
@@ -1184,10 +1186,9 @@ class StationTests : public QObject {
             QTRY_VERIFY(!w.isMaximized());
             QCOMPARE(enlarge->accessibleName(), "最大化");
             auto footer = w.findChildren<QToolButton *>("footerItem");
-            QCOMPARE(footer.size(), 6);
-            // The dedicated Modbus indicator is hidden until a master starts.
+            QCOMPARE(footer.size(), 5);
             QCOMPARE(std::count_if(footer.cbegin(), footer.cend(),
-                                   [](auto *b) { return b->isHidden() && b->toolTip().contains("Modbus"); }),
+                                   [](auto *b) { return b->accessibleName() == "通信状态"; }),
                      1);
             QCOMPARE(w.statusBar()->height(), 32);
             auto surface = w.findChild<QQuickWidget *>("workbench");

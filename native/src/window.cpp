@@ -234,9 +234,24 @@ class CurveTools final : public QWidget {
     }
 };
 
+QString statusColor(const QString &tone, bool dark) {
+    if (tone == "good")
+        return dark ? "#4bc7a2" : "#087855";
+    if (tone == "warn")
+        return dark ? "#f5b94c" : "#986000";
+    if (tone == "bad")
+        return dark ? "#ef6561" : "#b42318";
+    return {};
+}
+
 // Keep the two commands anchored above the footer as groups fail or recover.
 // A scrollable widget keeps many failures from pushing either command off screen.
 class DeviceMenu final : public QMenu {
+    QWidgetAction *details = new QWidgetAction(this);
+    QLabel *transport = new QLabel;
+    QLabel *linkValue = new QLabel;
+    QLabel *protocolValue = new QLabel;
+    QLabel *reason = new QLabel;
     QWidgetAction *issues = new QWidgetAction(this);
     QAction *separator = new QAction(this);
     QScrollArea *scroll = new QScrollArea;
@@ -246,6 +261,24 @@ class DeviceMenu final : public QMenu {
   public:
     explicit DeviceMenu(QWidget *parent) : QMenu(parent) {
         setObjectName("deviceCommands");
+        auto *header = new QWidget;
+        header->setMinimumWidth(242);
+        auto *layout = new QGridLayout(header);
+        layout->setContentsMargins(12, 8, 12, 8);
+        layout->setHorizontalSpacing(24);
+        layout->setVerticalSpacing(5);
+        layout->setColumnStretch(1, 1);
+        layout->addWidget(transport, 0, 0);
+        layout->addWidget(linkValue, 0, 1, Qt::AlignRight);
+        layout->addWidget(new QLabel("Modbus"), 1, 0);
+        layout->addWidget(protocolValue, 1, 1, Qt::AlignRight);
+        layout->addWidget(reason, 2, 0, 1, 2);
+        transport->setObjectName("transportName");
+        linkValue->setObjectName("transportValue");
+        protocolValue->setObjectName("protocolValue");
+        reason->setObjectName("secondary");
+        reason->setTextFormat(Qt::PlainText);
+        details->setDefaultWidget(header);
         separator->setSeparator(true);
         scroll->setObjectName("modbusFailures");
         scroll->setFocusPolicy(Qt::NoFocus);
@@ -255,16 +288,55 @@ class DeviceMenu final : public QMenu {
         issues->setDefaultWidget(scroll);
     }
 
+    void sync(const MasterHealth::Status &status, bool serial, bool dark) {
+        const QPoint bottom = geometry().bottomLeft();
+        const bool master = !status.link.isEmpty();
+        if (master) {
+            const auto name = serial ? QStringLiteral("串口") : QStringLiteral("TCP");
+            transport->setText(name);
+            auto display = [dark](QLabel *label, const QString &text, const QString &tone) {
+                label->setText(text);
+                const auto style = "color:" + statusColor(tone, dark) + ";";
+                if (label->styleSheet() != style)
+                    label->setStyleSheet(style);
+            };
+            const auto link = status.link.startsWith(name) ? status.link.mid(name.size()).trimmed() : status.link;
+            display(linkValue, link, status.linkError ? "bad" : status.ready ? "good" : "warn");
+            display(protocolValue, status.modbus.section(u' ', 1),
+                    status.partialFailure() || status.awaiting ? "warn" : status.failed ? "bad" : "good");
+            reason->setVisible(status.linkError);
+            if (status.linkError) {
+                const auto error = status.detail.section('\n', 1, 1);
+                reason->setText(fontMetrics().elidedText(error, Qt::ElideRight, 320));
+                reason->setToolTip(error);
+            }
+            if (!actions().contains(details)) {
+                auto *command = actions().first();
+                insertAction(command, details);
+                insertAction(command, separator);
+            }
+        } else if (actions().contains(details)) {
+            removeAction(details);
+            removeAction(separator);
+        }
+        showFailures(status);
+        if (isVisible()) {
+            const QSize size = sizeHint();
+            const QRect area = screen()->availableGeometry();
+            setGeometry(qMin(bottom.x(), area.right() - size.width() + 1),
+                        qMax(area.top(), bottom.y() - size.height() + 1), size.width(), size.height());
+        }
+    }
+
+  private:
     void showFailures(const MasterHealth::Status &status) {
         if (listed == status.groupFailures && (listed.isEmpty() || enabled == status.enabled))
             return;
-        const QPoint bottom = geometry().bottomLeft();
         const int offset = scroll->verticalScrollBar()->value();
         listed = status.groupFailures;
         enabled = status.enabled;
         if (listed.isEmpty()) {
             removeAction(issues);
-            removeAction(separator);
             delete scroll->takeWidget();
         } else {
             auto *body = new QWidget;
@@ -306,17 +378,8 @@ class DeviceMenu final : public QMenu {
             scroll->setWidget(body);
             scroll->verticalScrollBar()->setValue(isVisible() ? offset : 0);
             issues->setText(title);
-            if (!actions().contains(issues)) {
-                auto *first = actions().first();
-                insertAction(first, issues);
-                insertAction(first, separator);
-            }
-        }
-        if (isVisible()) {
-            const QSize size = sizeHint();
-            const QRect area = screen()->availableGeometry();
-            setGeometry(qMin(bottom.x(), area.right() - size.width() + 1),
-                        qMax(area.top(), bottom.y() - size.height() + 1), size.width(), size.height());
+            if (!actions().contains(issues))
+                insertAction(separator, issues);
         }
     }
 };
@@ -622,7 +685,9 @@ void Window::theme(bool night) {
                             .arg(bg.name(), base.name(), night ? "#393939" : "#dce0e6",
                                  night ? "#b0b0b0" : "#596575", night ? "#343434" : "#ebeff4", fg.name(),
                                  night ? "#ff7771" : "#b42318"));
-    // Reserve room for changing alarm counts without shifting the other buttons.
+    // Keep both status controls stationary while a port reopens or a group fails.
+    linkStatus->ensurePolished();
+    linkStatus->setMinimumWidth(linkStatus->fontMetrics().horizontalAdvance("●  Modbus 帧校验失败  ▲") + 24);
     warningStatus->ensurePolished();
     warningStatus->setMinimumWidth(warningStatus->fontMetrics().horizontalAdvance("告警  888") + 30);
     for (auto view : findChildren<QQuickWidget *>()) {
@@ -909,8 +974,7 @@ void Window::build() {
     connect(this, &Window::pageChanged, footer, &QStatusBar::clearMessage);
     connect(projects, &Projects::changed, this, &Window::refreshFooter);
     linkStatus = part("●  未选择设备", "设备操作");
-    protocolStatus = part({}, "Modbus 通信诊断");
-    protocolStatus->hide();
+    linkStatus->setAccessibleName("通信状态");
     warningStatus = part("告警  0", "查看实时告警");
     connect(footer, &QStatusBar::messageChanged, this,
             [this](const QString &message) { contextStatus->setVisible(selected && message.isEmpty()); });
@@ -924,22 +988,22 @@ void Window::build() {
         logDock->show();
         logDock->raise();
     });
-    const auto syncFailures = [this, commands] {
+    const auto syncMenu = [this, commands, edit] {
         auto *channel = connections.value(selected);
-        commands->showFailures(channel ? channel->masterStatus() : MasterHealth::Status{});
+        commands->sync(channel ? channel->masterStatus() : MasterHealth::Status{},
+                       channel && devices.value(selected).transport == "rtu", dark);
+        edit->setText(isArchived() ? "恢复工程" : "通信设置…");
+        edit->setEnabled(selected && !busy);
     };
     connect(this, &Window::selectionChanged, commands, &QMenu::close);
-    connect(this, &Window::stateChanged, commands, [commands, syncFailures] {
+    connect(this, &Window::stateChanged, commands, [commands, syncMenu] {
         if (commands->isVisible())
-            syncFailures();
+            syncMenu();
     });
-    for (auto *button : {linkStatus, protocolStatus})
-        connect(button, &QToolButton::clicked, this, [this, commands, edit, button, syncFailures] {
-            syncFailures();
-            edit->setText(isArchived() ? "恢复工程" : "通信设置…");
-            edit->setEnabled(selected && !busy);
-            commands->popup(button->mapToGlobal(QPoint(0, -commands->sizeHint().height() - 3)));
-        });
+    connect(linkStatus, &QToolButton::clicked, this, [this, commands, syncMenu] {
+        syncMenu();
+        commands->popup(linkStatus->mapToGlobal(QPoint(0, -commands->sizeHint().height() - 3)));
+    });
     connect(warningStatus, &QToolButton::clicked, this, [this] {
         if (selected) {
             go(0);
@@ -1661,11 +1725,33 @@ void Window::populate(int id, int target) {
 }
 QVariantMap Window::projectState(int id) const {
     const auto *c = connections.value(id);
+    const auto *health = c && !c->masterStatus().link.isEmpty() ? &c->masterStatus() : nullptr;
+    const auto status = devices.value(id).archived ? QStringLiteral("已归档") : states.value(id, "未启动");
+    QString headline = storageErrors.contains(id) ? QStringLiteral("采集已停止") : status.section(" · ", 0, 0);
+    QString tone = failed.contains(id) ? "bad" : c ? "good" : "idle";
+    if (health) {
+        headline = health->headline;
+        tone = health->linkError ? "bad"
+               : health->partialFailure() || health->awaiting ? "warn"
+               : health->failed ? "bad" : "good";
+    }
     return {{"running", c != nullptr},
             {"canToggle", canToggle(id)},
             {"failed", failed.contains(id)},
-            {"waiting", c && c->masterStatus().awaiting},
-            {"hint", states.value(id)}};
+            {"waiting", health && health->awaiting},
+            {"summary", headline},
+            {"tone", tone},
+            {"alarms", c ? c->alarmCount() : 0},
+            {"hint", status}};
+}
+
+void Window::refreshProjectState(int id) {
+    const auto key = QString::number(id);
+    const auto state = projectState(id);
+    if (rowStates.value(key) != state) {
+        rowStates.insert(key, state);
+        emit projectStatesChanged();
+    }
 }
 
 void Window::rebuildRows() {
@@ -2001,6 +2087,10 @@ void Window::toggleDevice(int id) {
     RuntimeLog::event("device.start", id);
     auto *c = new Channel(d, this);
     connections[id] = c;
+    connect(c, &Channel::alarmCountChanged, this, [this, id, c] {
+        if (connections.value(id) == c)
+            refreshProjectState(id);
+    });
     connect(c, &Channel::status, this, [this, id, c](QString text, bool bad) {
         if (connections.value(id) != c)
             return;
@@ -2018,12 +2108,7 @@ void Window::toggleDevice(int id) {
             connections.remove(id);
             c->deleteLater();
         }
-        const auto key = QString::number(id);
-        const auto state = projectState(id);
-        if (rowStates.value(key) != state) {
-            rowStates.insert(key, state);
-            emit projectStatesChanged();
-        }
+        refreshProjectState(id);
         if (selected == id) {
             // Switch the freshness of the readings in the same frame as the
             // error indicator. Ordinary samples still use the 100 ms timer.
@@ -2058,8 +2143,6 @@ void Window::refreshFooter() {
         linkStatus->setStyleSheet({});
         linkStatus->setToolTip("通信诊断");
         linkStatus->setText("●  未选择设备");
-        protocolStatus->hide();
-        protocolStatus->setText({});
         warningStatus->setText("告警  0");
         if (!warningStatus->styleSheet().isEmpty())
             warningStatus->setStyleSheet({});
@@ -2079,37 +2162,23 @@ void Window::refreshFooter() {
     contextStatus->setVisible(statusBar()->currentMessage().isEmpty());
     const auto status = stateText();
     const auto *c = connections.value(selected);
-    const auto *health = c && !c->masterStatus().link.isEmpty() ? &c->masterStatus() : nullptr;
-    const QString good = dark ? "#4bc7a2" : "#087855";
-    const QString pendingColor = dark ? "#f5b94c" : "#986000";
-    const QString bad = dark ? "#ef6561" : "#b42318";
+    const auto state = rowStates.value(QString::number(selected)).toMap();
     QString linkHint = d.name + " · " + d.endpoint() + "\n" + status;
     auto tint = [](QToolButton *b, QString color) {
         auto s = color.isEmpty() ? QString() : "QToolButton#footerItem {color:" + color + ";}";
         if (b->styleSheet() != s)
             b->setStyleSheet(s);
     };
-    if (health) {
-        linkStatus->setText("●  " + health->link);
-        protocolStatus->setText("●  " + health->modbus + "  ▲");
-        tint(linkStatus, health->linkError ? bad : health->ready ? good : pendingColor);
-        tint(protocolStatus, health->failed ? bad : health->awaiting ? pendingColor : good);
-        protocolStatus->show();
-    } else {
-        protocolStatus->hide();
-        protocolStatus->setText({});
-        const auto summary = storageErrors.contains(selected) ? QStringLiteral("采集已停止") : status.section(" · ", 0, 0);
-        linkStatus->setText("●  " + summary + "  ▲");
-        tint(linkStatus, failed.contains(selected) ? bad : c ? good : QString());
-    }
+    const auto summary = "●  " + state.value("summary").toString() + "  ▲";
+    if (linkStatus->text() != summary)
+        linkStatus->setText(summary);
+    tint(linkStatus, statusColor(state.value("tone").toString(), dark));
     const int alarms = liveData ? liveData->alarmCount() : 0;
     if (c && d.slave)
         linkHint = QString("%1 · 请求 %2 · TCP 连接 %3").arg(d.name).arg(c->requestCount()).arg(c->clientCount());
     linkHint += isArchived() ? "\n点击恢复工程或查看通信诊断" : "\n点击打开通信设置或通信诊断";
     if (linkStatus->toolTip() != linkHint)
         linkStatus->setToolTip(linkHint);
-    if (health && protocolStatus->toolTip() != linkHint)
-        protocolStatus->setToolTip(linkHint);
     warningStatus->setText("告警  " + QString::number(alarms));
     tint(warningStatus, alarms ? "#ed625c" : "");
 }
@@ -2120,8 +2189,8 @@ QString Window::stateText() const {
 }
 void Window::updateState() {
     dirty = true;
-    refreshFooter();
     rebuildRows();
+    refreshFooter();
     emit stateChanged();
 }
 void Window::log(int id, const QString &line) {

@@ -261,6 +261,110 @@ class PointManagerTests : public QObject {
         });
         QVERIFY(!editPoints(&w, d, {}));
     }
+    void groupReadStrategy() {
+        QTemporaryDir dir;
+        Window w(dir.path());
+        QString error;
+        QVERIFY2(w.initialize(error), qPrintable(error));
+        auto g = sample().groups.first();
+        Device device;
+        device.transport = "rtu";
+        g.count = 70;
+        inDialog([](QDialog *dialog) {
+            auto *mode = dialog->findChild<QComboBox *>("frameStrategy");
+            auto *limit = dialog->findChild<QSpinBox *>("frameLimit");
+            auto *preview = dialog->findChild<QLabel *>("framePreview");
+            QVERIFY(mode && limit && preview);
+            QVERIFY(mode->isVisible() && !limit->isVisible());
+            QVERIFY(preview->text().startsWith("1 帧"));
+            mode->setCurrentIndex(1);
+            QVERIFY(limit->isVisible());
+            QCOMPARE(limit->maximum(), 125);
+            limit->setValue(32);
+            QVERIFY(preview->text().contains("32 + 32 + 6"));
+            auto *gapMode = dialog->findChild<QComboBox *>("chunkGapMode");
+            auto *gap = dialog->findChild<QSpinBox *>("chunkGap");
+            QVERIFY(gapMode && gap && !gap->isVisible());
+            QVERIFY(gapMode->currentText().contains("跟随工程 · 20 ms"));
+            gapMode->setCurrentIndex(1);
+            QVERIFY(gap->isVisible());
+            gap->setValue(0);
+            QVERIFY(preview->text().contains("间隔 4 ms"));
+            gap->setValue(12);
+            QVERIFY(preview->text().contains("间隔 12 ms"));
+            if (qEnvironmentVariableIsSet("PS_SCREENSHOTS")) {
+                QTest::qWait(60);
+                QVERIFY(dialog->grab().save("group-chunk-gap.png"));
+            }
+            dialog->findChild<QPushButton *>("primary")->click();
+        });
+        QVERIFY(editGroup(&w, g, device));
+        QCOMPARE(g.frameLimit, 32);
+        QCOMPARE(g.chunkGap, 12);
+        device.pollMode = "step";
+        inDialog([](QDialog *dialog) {
+            auto *mode = dialog->findChild<QComboBox *>("frameStrategy");
+            auto *limit = dialog->findChild<QSpinBox *>("frameLimit");
+            QVERIFY(limit->isVisible() && limit->value() == 32);
+            auto *gap = dialog->findChild<QSpinBox *>("chunkGap");
+            QVERIFY(gap->isVisible() && gap->value() == 12);
+            dialog->findChild<QComboBox *>("chunkGapMode")->setCurrentIndex(0);
+            QVERIFY(!gap->isVisible());
+            QVERIFY(dialog->findChild<QLabel *>("framePreview")->text().contains("间隔 1000 ms"));
+            if (qEnvironmentVariableIsSet("PS_SCREENSHOTS")) {
+                QTest::qWait(60);
+                QVERIFY(dialog->grab().save("group-chunk-inherit.png"));
+            }
+            mode->setCurrentIndex(0);
+            QVERIFY(!limit->isVisible());
+            dialog->findChild<QPushButton *>("primary")->click();
+        });
+        QVERIFY(editGroup(&w, g, device));
+        QCOMPARE(g.frameLimit, 0);
+        QCOMPARE(g.chunkGap, -1);
+        device.pollMode = "cycle";
+        g.fc = 1;
+        g.count = 2001;
+        inDialog([](QDialog *dialog) {
+            QCOMPARE(dialog->findChild<QSpinBox *>("frameLimit")->maximum(), 2000);
+            QVERIFY(dialog->findChild<QLabel *>("framePreview")->text().contains("2000 + 1 位"));
+        });
+        QVERIFY(!editGroup(&w, g, device));
+        device.slave = true;
+        inDialog([](QDialog *dialog) {
+            QVERIFY(!dialog->findChild<QComboBox *>("frameStrategy")->isVisible());
+            QVERIFY(!dialog->findChild<QComboBox *>("chunkGapMode")->isVisible());
+            QVERIFY(!dialog->findChild<QSpinBox *>("chunkGap")->isVisible());
+            QVERIFY(!dialog->findChild<QLabel *>("framePreview")->isVisible());
+        });
+        QVERIFY(!editGroup(&w, g, device));
+    }
+    void enableDisabledGroup() {
+        QTemporaryDir dir;
+        Window w(dir.path());
+        QString error;
+        QVERIFY2(w.initialize(error), qPrintable(error));
+        auto d = sample();
+        const auto enabled = d.json();
+        const auto key = d.groups.last().points.first().key;
+        d.groups.last().enabled = false;
+        inDialog([](QDialog *manager) {
+            QCOMPARE(manager->findChild<QListWidget *>("groupList")->currentRow(), 1);
+            inDialog([](QDialog *group) {
+                auto *toggle = group->findChild<QCheckBox *>();
+                QVERIFY(toggle && toggle->isVisible() && !toggle->isChecked());
+                QCOMPARE(toggle->text(), "启用该组");
+                toggle->click();
+                if (qEnvironmentVariableIsSet("PS_SCREENSHOTS"))
+                    QVERIFY(group->grab().save("enable-group.png"));
+                group->findChild<QPushButton *>("primary")->click();
+            });
+            manager->findChild<QPushButton *>("editGroup")->click();
+            manager->findChild<QPushButton *>("primary")->click();
+        });
+        QVERIFY(editPoints(&w, d, key));
+        QCOMPARE(d.json(), enabled);
+    }
     void expandAndCancel() {
         auto d = sample();
         d.transport = "tcp";

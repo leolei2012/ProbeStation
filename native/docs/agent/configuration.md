@@ -17,6 +17,8 @@
 - `update_device` 仅传需要修改的字段和版本。改变连接目标后重新查询点位。`delete_device` 归档设备并保留历史。
 - 用 `list_registers` 找 `group_id`。空分组可在设备快照中查 `configuration.groups`，分组标识由设备编号和从零开始的分组序号组成，例如 `1:0`。变更分组后重新查标识。
 - `create_group` 需要名称、起始地址和数量。先用 `preview_group_update` 核对现有分组与拟变更字段，再用 `update_group` 提交。预览不会写入。删除分组用 `delete_group` 和 `expected`。
+- 主站分组的 `frameLimit` 是单帧读取上限。0 表示自动，FC01/02 可设 1 到 2000 位，FC03/04 可设 1 到 125 个寄存器。按设备手册调小上限时保留 `quantity` 和点位。用 `preview_group_update` 查看 `frameCount` 和按顺序排列的 `frameSizes`。单个多字点位必须在同一帧中读完。
+- 主站分组的 `chunkGap` 控制收到一帧回复后到下一帧请求之间的最短等待。-1 跟随工程，0 到 5000 表示自定义毫秒数。只影响同组连续读取，保留 RTU 静默时间。预览中的 `effectiveChunkGapMs` 是生效的最小值，只有一帧或模拟设备时为 null。
 
 ## 点位与枚举
 

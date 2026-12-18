@@ -75,9 +75,21 @@ class RestTests : public QObject {
         auto device = "devices/" + QString::number(id);
         auto group = "groups/" + QString::number(id) + ":1";
         QCOMPARE(request("POST", device + "/groups",
-                         {{"name", "G"}, {"start_address", 1}, {"quantity", 2}, {"priority", 1}}),
+                         {{"name", "G"}, {"start_address", 1}, {"quantity", 2}, {"priority", 1}, {"frameLimit", 1}}),
                  200);
+        QCOMPARE(request("GET", group), 200);
+        QCOMPARE(data.object().value("group")["frameLimit"].toInt(), 1);
+        const auto version = data.object().value("expected_revision");
+        const J proposal{{"expected_revision", version}, {"frameLimit", 0}};
+        QCOMPARE(request("POST", group + "/preview", proposal), 200);
+        QCOMPARE(data.object()["frameCount"].toInt(), 1);
+        QCOMPARE(data.object()["frameSizes"].toArray(), A{2});
+        QCOMPARE(request("PATCH", group, {{"expected_revision", version}, {"frameLimit", 126}}), 400);
+        QCOMPARE(request("GET", group), 200);
+        QCOMPARE(data.object().value("group")["frameLimit"].toInt(), 1);
+        QCOMPARE(request("PATCH", group, proposal), 200);
         QCOMPARE(request("GET", device + "/schedule"), 200);
+        QCOMPARE(data.object().value("groups")[1]["frameLimit"].toInt(-1), 0);
         QCOMPARE(data.object().value("pollMode").toString(), "step");
         QCOMPARE(request("GET", group + "/registers"), 200);
         QCOMPARE(data.array().size(), 2);
@@ -156,8 +168,22 @@ class RestTests : public QObject {
                           {"port", silent.serverPort()}, {"timeout", 90}, {"autoResetFailThreshold", 0}}),
                  200);
         const auto master = "devices/" + QString::number(data.object().value("id").toInt());
-        QCOMPARE(request("POST", master + "/groups", {{"name", "温度"}, {"start_address", 0}, {"quantity", 1}}),
+        QCOMPARE(request("POST", master + "/groups",
+                         {{"name", "温度"}, {"start_address", 0}, {"quantity", 5}, {"frameLimit", 3}, {"chunkGap", 25}}),
                  200);
+        QCOMPARE(request("GET", master + "/groups"), 200);
+        auto edited = data.array().last().toObject();
+        QCOMPARE(edited.value("chunkGap").toInt(), 25);
+        const auto endpoint = "groups/" + edited["group_id"].toString();
+        QCOMPARE(request("GET", endpoint), 200);
+        const auto revision = data.object().value("expected_revision");
+        QCOMPARE(request("POST", endpoint + "/preview", {{"expected_revision", revision}, {"chunkGap", 0}}), 200);
+        QCOMPARE(data.object()["frameCount"].toInt(), 2);
+        QCOMPARE(data.object()["effectiveChunkGapMs"].toInt(-1), 0);
+        QCOMPARE(request("PATCH", endpoint, {{"expected_revision", revision}, {"chunkGap", 5001}}), 400);
+        QCOMPARE(request("PATCH", endpoint, {{"expected_revision", revision}, {"chunkGap", -1}}), 200);
+        QCOMPARE(request("GET", endpoint), 200);
+        QCOMPARE(data.object().value("group")["chunkGap"].toInt(), -1);
         QCOMPARE(request("PUT", master + "/active", {{"active", true}}), 200);
         QTRY_VERIFY(request("GET", master + "/health", {}, true) == 200 &&
                     data.object()["failed_groups"].toInt() == 1);

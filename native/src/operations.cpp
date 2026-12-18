@@ -1,4 +1,5 @@
 #include "operations.h"
+#include "polling.h"
 #include "runtime_log.h"
 #include "panels.h"
 #include "board.h"
@@ -71,10 +72,10 @@ update_device 修改设备，使用原快照版本 device_id expected archived? 
 delete_device 归档设备并保留历史 device_id expected
 set_device_active 启动或停止设备 device_id active
 set_poll_interval 修改设备轮询间隔 device_id poll_interval_ms
-create_group 添加分组 device_id name start_address quantity function_code? slave_id? enabled? priority? interval?
+create_group 添加分组 device_id name start_address quantity function_code? slave_id? enabled? priority? interval? frameLimit? chunkGap?
 get_group_edit_snapshot 读取分组及版本 group_id
-preview_group_update 预览分组更改 group_id expected_revision name? start_address? quantity? slave_id? function_code? enabled? priority? interval?
-update_group 更新分组，保留点位 group_id expected_revision name? start_address? quantity? slave_id? function_code? enabled? priority? interval?
+preview_group_update 预览分组更改 group_id expected_revision name? start_address? quantity? slave_id? function_code? enabled? priority? interval? frameLimit? chunkGap?
+update_group 更新分组，保留点位 group_id expected_revision name? start_address? quantity? slave_id? function_code? enabled? priority? interval? frameLimit? chunkGap?
 delete_group 移除分组 group_id expected
 create_register 新增点位 group_id start_address data_type? alias? unit? factor? offset? decimals? enum?
 get_register_edit_snapshot 查看点位及版本 register_id
@@ -112,7 +113,7 @@ ask_ai 使用本机助手进行一次问答 question context? device_id?
                         " device_id address slave_id start_address quantity limit offset port baud_rate "
                         "function_code poll_interval_ms decimals retention_seconds interval_ms duration_ms "
                         "timeout bits stop frameGap readRetries retryDelay connectRetry "
-                        "autoResetFailThreshold autoResetCooldown priority interval trigger_address "
+                        "autoResetFailThreshold autoResetCooldown priority interval frameLimit chunkGap trigger_address "
                         "before_ms after_ms trigger_slave_id ")
                         .contains(" " + k + " "))
                     type = "integer";
@@ -124,6 +125,16 @@ ask_ai 使用本机助手进行一次问答 question context? device_id?
                 if (k == "enum")
                     type = "object";
                 J field{{"type", type}};
+                if (k == "frameLimit") {
+                    field["minimum"] = 0;
+                    field["maximum"] = 2000;
+                    field["description"] = "主站每帧读取上限。0 自动，FC01/02 最多 2000 位，FC03/04 最多 125 个寄存器。";
+                }
+                if (k == "chunkGap") {
+                    field["minimum"] = -1;
+                    field["maximum"] = 5000;
+                    field["description"] = "同组连续读取的拆包间隔，-1 跟随工程，0 到 5000 ms 自定义。";
+                }
                 if (k == "start" || k == "end" || k == "value")
                     field["type"] = A{"string", "number"};
                 if (k == "points" || k == "addresses")
@@ -302,7 +313,7 @@ void Operations::run(QString name, J p, Reply done) {
             result["hmi"] = J{{"type", panel ? "qml" : "components"},
                               {"index", panel ? panel : w->board->current()}, {"editing", w->board->editing()}};
         }
-        result["footer"] = J{{"connection", status(w->linkStatus)}, {"modbus", status(w->protocolStatus)},
+        result["footer"] = J{{"connection", status(w->linkStatus)},
                              {"alarms", status(w->warningStatus)}, {"storage", status(w->persistence)}};
         qint64 lastSample = 0;
         for (const auto &reading : w->latest.value(w->selected))
@@ -583,6 +594,24 @@ void Operations::run(QString name, J p, Reply done) {
         check(gi >= 0 && gi < d.groups.size() && pi >= 0 && pi < d.groups[gi].points.size(), "点位不存在");
     if (!rid.isEmpty())
         check(pi >= 0, "点位不存在");
+    auto applyGroupFields = [&](Group &g) {
+        g.fc = p.value("function_code").toInt(g.fc);
+        g.unit = p.value("slave_id").toInt(g.unit);
+        g.name = p.value("name").toString(g.name);
+        g.start = p.value("start_address").toInt(g.start);
+        g.count = p.value("quantity").toInt(g.count);
+        g.interval = p.value("interval").toInt(g.interval);
+        g.priority = p.value("priority").toInt(g.priority);
+        if (p.contains("frameLimit")) {
+            g.frameLimit = p.value("frameLimit").toInt(-1);
+            check(!d.slave || g.frameLimit == 0, "从站没有主动读取拆包策略");
+        }
+        if (p.contains("chunkGap")) {
+            g.chunkGap = p.value("chunkGap").toInt(-2);
+            check(!d.slave || g.chunkGap == -1, "从站没有主动读取拆包间隔");
+        }
+        g.enabled = p.value("enabled").toBool(g.enabled);
+    };
     if (name.startsWith("get_") || name == "preview_group_update") {
         J out{{"device_id", id},
               {"expected", rev},
@@ -602,6 +631,27 @@ void Operations::run(QString name, J p, Reply done) {
         }
         if (name == "preview_group_update") {
             check(p["expected_revision"] == rev, "分组已变更");
+            auto &candidate = d.groups[gi];
+            applyGroupFields(candidate);
+            const auto error = d.validate();
+            check(error.isEmpty(), error);
+            if (!d.slave) {
+                QString problem;
+                const auto frames = planFrames(candidate, &problem);
+                check(!frames.isEmpty(), problem);
+                A sizes;
+                // The plan is keyed by address offset. Return sizes in wire order.
+                for (int pos = 0; pos < candidate.count;) {
+                    const int size = frames.value(pos);
+                    sizes.append(size);
+                    pos += size;
+                }
+                out["frameSizes"] = sizes;
+                out["frameCount"] = sizes.size();
+                out["effectiveChunkGapMs"] = sizes.size() > 1 && d.transport != "demo"
+                                                ? QJsonValue(chunkGapMs(d, candidate.chunkGap))
+                                                : QJsonValue(QJsonValue::Null);
+            }
             out["proposed"] = p;
         }
         return done(out, {});
@@ -672,17 +722,13 @@ void Operations::run(QString name, J p, Reply done) {
     else if (name == "create_group" || name == "update_group") {
         bool create = name == "create_group";
         Group g = create ? Group() : d.groups.at(gi);
-        auto old = g;
-        g.fc = p["function_code"].toInt(g.fc);
-        g.unit = p["slave_id"].toInt(create ? d.slaveId : g.unit);
-        g.name = p["name"].toString(g.name);
-        g.start = p["start_address"].toInt(g.start);
-        g.count = p["quantity"].toInt(g.count);
-        g.interval = p.value("interval").toInt(g.interval);
-        g.priority = p.value("priority").toInt(g.priority);
-        g.enabled = p["enabled"].toBool(g.enabled);
+        if (create)
+            g.unit = d.slaveId;
+        const auto old = g;
+        applyGroupFields(g);
         if (create) {
-            check(g.count > 0 && g.count <= 2000 && g.start >= 0 && g.start < 65536, "无效范围");
+            check(g.start >= 0 && g.start < 65536 && g.count > 0 && g.count <= 65536 - g.start, "无效范围");
+            g.points.reserve(g.count);
             for (int i = 0; i < g.count; ++i) {
                 Point pt;
                 pt.address = g.start + i;
