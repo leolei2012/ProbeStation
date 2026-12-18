@@ -99,8 +99,10 @@ bool Gateway::start(bool lan, int restPort, int mcpPort, bool allowWrite, QStrin
             auto v = params["protocolVersion"].toString();
             if (!QStringList{"2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"}.contains(v))
                 v = "2025-06-18";
+            const QJsonObject serverInfo{{"name", "probestation-qt"},
+                                         {"version", QCoreApplication::applicationVersion()}};
             return send({{"protocolVersion", v},
-                         {"serverInfo", QJsonObject{{"name", "probestation-qt"}, {"version", "0.4.0"}}},
+                         {"serverInfo", serverInfo},
                          {"instructions", docs.instructions()},
                          {"capabilities", QJsonObject{{"tools", QJsonObject{}}, {"resources", QJsonObject{}}}}});
         }

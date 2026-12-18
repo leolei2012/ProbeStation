@@ -10,12 +10,14 @@ int main(int argc, char **argv) {
     QApplication app(argc, argv);
     app.setOrganizationName("ProbeStation");
     app.setApplicationName("ProbeStationQt");
+    app.setApplicationVersion(QStringLiteral(PROBESTATION_VERSION));
     app.setStyle("Fusion");
     QTranslator zh;
     if (zh.load("qtbase_zh_CN", QLibraryInfo::path(QLibraryInfo::TranslationsPath)))
         app.installTranslator(&zh);
     QCommandLineParser parser;
     parser.addHelpOption();
+    parser.addVersionOption();
     parser.addPositionalArgument("projects", "启动后打开一个或多个 .psproj 文件", "[projects...]");
     parser.addOption({"data-dir", "指定独立的本机数据目录", "path"});
     parser.addOption({"self-test", "隔离启动检查，仅使用临时目录"});
